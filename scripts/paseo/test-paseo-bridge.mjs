@@ -10,9 +10,9 @@ import { createContext, runInContext } from "node:vm";
 import { createBridgeServices } from "./bridge.mjs";
 import { hash, isInside } from "./common.mjs";
 import { gitRequest } from "./git-readonly.mjs";
-import { monitorPaseo, qualifiedTarget, Supervisor } from "./paseo-bridge-supervisor.mjs";
+import { listTargets, monitorPaseo, qualifiedTarget, Supervisor } from "./paseo-bridge-supervisor.mjs";
 import { chooseLaunch, parseStartOptions } from "./start-paseo-ide.mjs";
-import { parsePaseoProcess, splitWindowsCommandLine } from "./windows-host.mjs";
+import { parseNetstatLoopbackListener, parsePaseoProcess, readPaseoVersion, splitWindowsCommandLine } from "./windows-host.mjs";
 
 const workspacePath = "/h/local-server/workspace/project-a";
 const portOf = server => server.address().port;
@@ -185,7 +185,10 @@ try {
     verifyOwnership: async () => owned,
   };
   supervisor = new Supervisor(supervisorOptions);
-  await supervisor.sweep();
+  const initialTargets = await listTargets(mock.port);
+  const unqualified = { id: "startup-unqualified", type: "page", url: "https://example.invalid/",
+    webSocketDebuggerUrl: `ws://127.0.0.1:${mock.port}/devtools/page/startup-unqualified` };
+  await supervisor.sweep(undefined, [...initialTargets, unqualified]);
   await until(() => mock.contexts.get("host")?.env.fixtureInjected === 1, "Qualified Paseo page was not injected");
   await supervisor.sweep();
   assert.equal(mock.contexts.get("host").env.fixtureInjected, 1);
@@ -329,6 +332,51 @@ try {
   assert.equal(Buffer.from(restored.data, "base64").toString(), media.toString());
   passed("Pinned plugin install/load, language persistence and media storage");
 
+  const ipv4Listener = "  TCP    127.0.0.1:9334    0.0.0.0:0    LISTENING    42";
+  const netstat = ["Active Connections", "  Proto  Local Address  Foreign Address  State  PID", ipv4Listener,
+    "  TCP    127.0.0.1:9334    127.0.0.1:53180    ESTABLISHED    42",
+    "  TCP    0.0.0.0:9335    0.0.0.0:0    LISTENING    42"].join("\r\n");
+  assert.equal(parseNetstatLoopbackListener(netstat, 9334, 42), true);
+  assert.equal(parseNetstatLoopbackListener(netstat, 9334, 43), false);
+  assert.equal(parseNetstatLoopbackListener(netstat.replace(ipv4Listener, ""), 9334, 42), false);
+  for (const address of ["[::1]", "::1"]) {
+    const ipv6Listener = `TCP ${address}:9334 [::]:0 LISTENING 42`;
+    assert.equal(parseNetstatLoopbackListener(`${netstat}\n${ipv6Listener}`, 9334, 42), true);
+    assert.equal(parseNetstatLoopbackListener(ipv6Listener, 9334, 42), false);
+  }
+  for (const address of ["0.0.0.0", "192.168.1.2", "[::]", "[::ffff:127.0.0.1]"]) {
+    for (const pid of [42, 43]) {
+      assert.equal(parseNetstatLoopbackListener(`${netstat}\nTCP ${address}:9334 [::]:0 LISTENING ${pid}`, 9334, 42), false);
+    }
+  }
+  assert.equal(parseNetstatLoopbackListener(`${netstat}\nTCP [::]:9334 [::]:0 LISTENING`, 9334, 42), false);
+  passed("Netstat ownership requires the exact IPv4 loopback listener and rejects exposed IPv4 or IPv6 ports");
+
+  const hostInstallation = join(root, "paseo-installation");
+  const hostExecutable = join(hostInstallation, "Paseo.exe");
+  const resources = join(hostInstallation, "resources");
+  const packagePath = join(resources, "app-dist", "package.json");
+  const updaterPath = join(resources, "app-update.yml");
+  await mkdir(join(resources, "app-dist"), { recursive: true });
+  await writeFile(packagePath, '\uFEFF{"version":"1.2.3"}');
+  await writeFile(updaterPath, 'provider: github\r\nversion: "2.3.4-beta.1" # release\r\n');
+  assert.equal(await readPaseoVersion(hostExecutable), "1.2.3");
+  await writeFile(packagePath, "invalid JSON");
+  assert.equal(await readPaseoVersion(hostExecutable), "2.3.4-beta.1");
+  await writeFile(updaterPath, "provider: github\nchannel: latest\n");
+  const packedPackage = Buffer.from('{"version":"3.4.5"}');
+  const asarIndex = Buffer.from(JSON.stringify({ files: { "package.json": { size: packedPackage.length, offset: "4" } } }));
+  const paddedSize = Math.ceil(asarIndex.length / 4) * 4;
+  const asarHeader = Buffer.alloc(16 + paddedSize);
+  asarHeader.writeUInt32LE(4, 0);
+  asarHeader.writeUInt32LE(8 + paddedSize, 4);
+  asarHeader.writeUInt32LE(4 + paddedSize, 8);
+  asarHeader.writeUInt32LE(asarIndex.length, 12);
+  asarIndex.copy(asarHeader, 16);
+  await writeFile(join(resources, "app.asar"), Buffer.concat([asarHeader, Buffer.alloc(4), packedPackage]));
+  assert.equal(await readPaseoVersion(hostExecutable), "3.4.5");
+  passed("Version metadata reads unpacked JSON, updater YAML and packed ASAR without an executable");
+
   const command = '"E:\\A B\\Paseo.exe" --remote-debugging-port=9334 --remote-debugging-address=127.0.0.1';
   assert.equal(splitWindowsCommandLine(command)[0], "E:\\A B\\Paseo.exe");
   const main = { ProcessId: 2, ExecutablePath: "E:\\A B\\Paseo.exe", CommandLine: command };
@@ -413,6 +461,11 @@ try {
   assert.ok(!mock.attached.includes(replacementTarget.id));
   await until(() => mock.sockets.size === 0, "Old CDP sessions did not disconnect on ownership loss");
   mock.targets.pop();
+
+  supervisor = new Supervisor(supervisorOptions);
+  const previousAttachments = mock.attached.length;
+  await assert.rejects(supervisor.sweep(undefined, initialTargets), { code: "CDP_OWNERSHIP_LOST" });
+  assert.equal(mock.attached.length, previousAttachments);
 
   owned = true;
   supervisor = new Supervisor(supervisorOptions);

@@ -1,5 +1,6 @@
-import { access, realpath } from "node:fs/promises";
-import { basename, resolve, win32 } from "node:path";
+import { access, open, readFile, realpath } from "node:fs/promises";
+import { isIP } from "node:net";
+import { basename, dirname, resolve, win32 } from "node:path";
 import { requireThat } from "./common.mjs";
 import { run, windowsPowerShell } from "./files.mjs";
 
@@ -59,21 +60,46 @@ async function shellJson(source, env = process.env) {
   return stdout.trim() ? JSON.parse(stdout) : null;
 }
 
+function runSystemTool(name, args) {
+  return run(win32.join(process.env.SystemRoot || "C:\\Windows", "System32", name), args,
+    { timeout: 8000, maxBuffer: 4 * 1024 * 1024, windowsHide: true });
+}
+
 export async function paseoProcesses() {
   requireThat(process.platform === "win32", "Paseo IDE currently requires Windows.");
+  const tasks = await runSystemTool("tasklist.exe", ["/FI", "IMAGENAME eq Paseo.exe", "/FO", "CSV", "/NH"]).catch(() => null);
+  if (tasks?.stdout.trim() === "INFO: No tasks are running which match the specified criteria.") return [];
+  // Unknown or localized output still goes through CIM for process identity checks.
   const values = await shellJson("@(Get-CimInstance Win32_Process -Filter \"Name='Paseo.exe'\" | Select-Object ProcessId,ExecutablePath,CommandLine) | ConvertTo-Json -Compress");
   const rows = Array.isArray(values) ? values : values ? [values] : [];
   requireThat(!rows.some(row => !row.CommandLine || !row.ExecutablePath), "无法读取现有 Paseo 进程，请从同一 Windows 用户会话启动。");
   return rows.map(parsePaseoProcess).filter(Boolean);
 }
 
+export function parseNetstatLoopbackListener(output, port, pid) {
+  if (!Number.isInteger(port) || port < 1 || port > 65535 || !Number.isSafeInteger(pid) || pid <= 0) return false;
+  let owned = false;
+  for (const line of output.split(/\r?\n/)) {
+    const fields = line.trim().split(/\s+/);
+    if (fields[0] !== "TCP" || !fields.includes("LISTENING")) continue;
+    const endpoint = /^(\[[^\]]+\]|[^\[\]]+):(\d{1,5})$/.exec(fields[1]);
+    const owner = Number(fields[4]);
+    if (fields.length !== 5 || fields[3] !== "LISTENING" || !endpoint || !/^\d+$/.test(fields[4]) || !Number.isSafeInteger(owner)) return false;
+    const [, address, localPort] = endpoint;
+    const ip = address.startsWith("[") ? address.slice(1, -1) : address;
+    if (!isIP(ip) || Number(localPort) > 65535) return false;
+    if (Number(localPort) !== port) continue;
+    if (!["127.0.0.1", "[::1]", "::1"].includes(address)) return false;
+    if (address === "127.0.0.1" && owner === pid) owned = true;
+  }
+  return owned;
+}
+
 export async function ownedLoopbackListener(port, pid) {
   if (process.platform !== "win32") return false;
-  const values = await shellJson("$rows = @(Get-NetTCPConnection -State Listen -LocalPort ([int]$env:PASEO_IDE_PORT) " +
-    "-ErrorAction SilentlyContinue | Select-Object LocalAddress,OwningProcess); ConvertTo-Json -InputObject $rows -Compress",
-  { ...process.env, PASEO_IDE_PORT: String(port) });
-  return Array.isArray(values) && values.some(row => row.LocalAddress === "127.0.0.1" && row.OwningProcess === pid) &&
-    values.every(row => row.OwningProcess !== pid || ["127.0.0.1", "::1"].includes(row.LocalAddress));
+  // Windows filters IPv4 and IPv6 separately when -p is specified.
+  const tables = await Promise.all(["tcp", "tcpv6"].map(protocol => runSystemTool("netstat.exe", ["-ano", "-p", protocol])));
+  return parseNetstatLoopbackListener(tables.map(({ stdout }) => stdout).join("\n"), port, pid);
 }
 
 export async function discoverPaseoExecutable({ explicit, env = process.env, shortcuts = findShortcuts } = {}) {
@@ -108,7 +134,39 @@ async function findShortcuts() {
   return Array.isArray(values) ? values : [];
 }
 
+async function readAsarPackageVersion(path) {
+  const archive = await open(path, "r");
+  try {
+    // Electron ASAR stores a length-prefixed JSON index, followed by the packed files.
+    const prefix = Buffer.alloc(16);
+    if ((await archive.read(prefix, 0, prefix.length, 0)).bytesRead !== prefix.length || prefix.readUInt32LE(0) !== 4) return;
+    const headerSize = prefix.readUInt32LE(4);
+    const jsonSize = prefix.readUInt32LE(12);
+    if (headerSize !== 8 + Math.ceil(jsonSize / 4) * 4 || prefix.readUInt32LE(8) !== headerSize - 4 ||
+        jsonSize > 16 * 1024 * 1024) return;
+    const index = Buffer.alloc(jsonSize);
+    if ((await archive.read(index, 0, index.length, 16)).bytesRead !== index.length) return;
+    const entry = JSON.parse(index).files?.["package.json"];
+    if (!entry || entry.unpacked || !Number.isInteger(entry.size) || entry.size < 1 || entry.size > 1024 * 1024 ||
+        typeof entry.offset !== "string" || !/^\d+$/.test(entry.offset)) return;
+    const position = 8 + headerSize + Number(entry.offset);
+    if (!Number.isSafeInteger(position + entry.size)) return;
+    const data = Buffer.alloc(entry.size);
+    if ((await archive.read(data, 0, data.length, position)).bytesRead === data.length) return JSON.parse(data).version;
+  } finally { await archive.close(); }
+}
+
 export async function readPaseoVersion(executable) {
+  const resources = resolve(dirname(executable), "resources");
+  const packageVersion = await readFile(resolve(resources, "app-dist", "package.json"), "utf8")
+    .then(source => JSON.parse(source.replace(/^\uFEFF/, "")).version).catch(() => null);
+  if (typeof packageVersion === "string" && packageVersion.trim()) return packageVersion.trim().slice(0, 80);
+  const updater = await readFile(resolve(resources, "app-update.yml"), "utf8").catch(() => "");
+  const metadata = /^version:[ \t]+(?:'([\w.+-]+)'|"([\w.+-]+)"|([\w.+-]+))[ \t]*(?:#.*)?\r?$/m.exec(updater.replace(/^\uFEFF/, ""));
+  if (metadata) return (metadata[1] ?? metadata[2] ?? metadata[3]).slice(0, 80);
+  const packedVersion = await readAsarPackageVersion(resolve(resources, "app.asar")).catch(() => null);
+  if (typeof packedVersion === "string" && packedVersion.trim()) return packedVersion.trim().slice(0, 80);
+  if (process.platform !== "win32") return "";
   const value = await shellJson("(Get-Item -LiteralPath $env:PASEO_IDE_BINARY).VersionInfo.ProductVersion | ConvertTo-Json -Compress",
     { ...process.env, PASEO_IDE_BINARY: executable }).catch(() => null);
   return typeof value === "string" ? value.slice(0, 80) : "";

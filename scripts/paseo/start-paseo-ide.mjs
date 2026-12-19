@@ -3,10 +3,8 @@ import { access, realpath } from "node:fs/promises";
 import { createServer } from "node:net";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { setTimeout as delay } from "node:timers/promises";
 import { readJson, requireThat, samePath } from "./common.mjs";
-import { listTargets, processExists } from "./paseo-bridge-supervisor.mjs";
-import { discoverPaseoExecutable, ownedLoopbackListener, paseoProcesses, readPaseoVersion } from "./windows-host.mjs";
+import { discoverPaseoExecutable, paseoProcesses } from "./windows-host.mjs";
 
 export function parseStartOptions(args, env = process.env) {
   const options = { executable: env.PASEO_EXE, bundle: env.PASEO_IDE_BUNDLE_DIR, foreground: false, help: false, paseoArgs: [] };
@@ -49,18 +47,6 @@ async function availablePort() {
   });
 }
 
-async function waitForDesktop(port, pid, waitMs) {
-  const end = Date.now() + waitMs;
-  let listenerConfirmed = false;
-  while (Date.now() < end && processExists(pid)) {
-    if (!listenerConfirmed) listenerConfirmed = await ownedLoopbackListener(port, pid).catch(() => false);
-    if (listenerConfirmed && (await listTargets(port).catch(() => [])).length &&
-        await ownedLoopbackListener(port, pid).catch(() => false)) return;
-    await delay(550);
-  }
-  throw Error("未能验证 Paseo 的本机调试端口。请查看 Paseo 窗口并通过 Paseo IDE 重新启动。");
-}
-
 export async function startPaseo(options) {
   requireThat(process.platform === "win32" && process.arch === "x64", "Paseo IDE 启动器仅支持 Windows x64。");
   requireThat(Number(process.versions.node.split(".")[0]) >= 26, "请使用 Node.js v26 或更新版本。");
@@ -80,9 +66,9 @@ export async function startPaseo(options) {
   }
   let port;
   let pid;
+  const desktopWaitMs = plan.mode === "reuse" ? 4500 : 25000;
   if (plan.mode === "reuse") {
     ({ port, pid } = plan);
-    await waitForDesktop(port, pid, 4500);
   } else {
     port = await availablePort();
     const app = spawn(executable, [`--remote-debugging-port=${port}`, ...(options.paseoArgs ?? [])], {
@@ -91,25 +77,29 @@ export async function startPaseo(options) {
     await new Promise((resolve, reject) => { app.once("spawn", resolve); app.once("error", reject); });
     pid = app.pid;
     app.unref();
-    await waitForDesktop(port, pid, 25000);
   }
-  const version = await readPaseoVersion(executable);
   const supervisor = spawn(process.execPath, [resolve(import.meta.dirname, "paseo-bridge-supervisor.mjs"),
-    String(port), String(pid), bundle, version], {
+    String(port), String(pid), bundle, executable, String(desktopWaitMs)], {
     detached: !options.foreground, stdio: options.foreground ? ["inherit", "inherit", "inherit", "ipc"] :
       ["ignore", "ignore", "ignore", "ipc"], windowsHide: true,
   });
   const exited = new Promise(resolve => supervisor.once("exit", code => resolve(code ?? 1)));
   const ready = await new Promise((resolve, reject) => {
-    const expire = setTimeout(() => {
+    const timeout = (ms, message) => setTimeout(() => {
       if (supervisor.connected) supervisor.disconnect();
       if (!options.foreground) supervisor.unref();
-      reject(Error("调试端口已就绪，但 Paseo 渲染器尚未通过验证。"));
-    }, 20000);
+      reject(Error(message));
+    }, ms);
+    let expire = timeout(desktopWaitMs + 5000, "未能验证 Paseo 的本机调试端口。请查看 Paseo 窗口并通过 Paseo IDE 重新启动。");
     const fail = error => { clearTimeout(expire); reject(error); };
     supervisor.once("error", fail);
     supervisor.once("exit", code => fail(Error(`Paseo Bridge 提前退出（${code ?? "未知原因"}）。`)));
     supervisor.on("message", message => {
+      if (message?.status === "desktop") {
+        clearTimeout(expire);
+        expire = timeout(20000, "调试端口已就绪，但 Paseo 渲染器尚未通过验证。");
+        return;
+      }
       if (!["ready", "existing"].includes(message?.status)) return;
       clearTimeout(expire);
       if (supervisor.connected) supervisor.disconnect();

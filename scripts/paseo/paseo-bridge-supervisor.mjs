@@ -1,16 +1,19 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, open, readFile, realpath, unlink } from "node:fs/promises";
 import { resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { BridgeDocument, createBridgeServices } from "./bridge.mjs";
 import { BridgeFault, fault, readJson, record, requireThat, storagePaths } from "./common.mjs";
-import { ownedLoopbackListener, paseoProcesses } from "./windows-host.mjs";
+import { ownedLoopbackListener, paseoProcesses, readPaseoVersion } from "./windows-host.mjs";
 
 const targetUrl = /^paseo:\/\/app\//;
 const origin = "paseo://app";
 const requestLimit = 96 * 1024;
 const ownershipIntervalMs = 5000;
+const startupIntervalMs = 80;
+const startupWindowMs = 15000;
+const monitorIntervalMs = 1500;
 
 export function debugPort(value) {
   const port = Number(value);
@@ -418,17 +421,22 @@ export class Supervisor {
     this.onReady = onReady;
   }
 
-  sweep(signal) {
+  get ownershipDueIn() {
+    return Math.max(0, ownershipIntervalMs - (performance.now() - this.#verifiedAt));
+  }
+
+  sweep(signal, initialTargets) {
     if (this.#closed) return;
-    this.#poll ??= this.#sweep(signal).finally(() => { this.#poll = undefined; });
+    this.#poll ??= this.#sweep(signal, initialTargets).finally(() => { this.#poll = undefined; });
     return this.#poll;
   }
 
-  async #sweep(signal) {
-    if (performance.now() - this.#verifiedAt >= ownershipIntervalMs) await this.#assertOwnership();
+  async #sweep(signal, initialTargets) {
+    // The startup listing was fetched after verifying the listener. Recheck before opening any socket.
+    if (!initialTargets && this.ownershipDueIn === 0) await this.#assertOwnership();
     if (this.#closed || signal?.aborted) return;
     let targets;
-    try { targets = await listTargets(this.port, { signal }); }
+    try { targets = initialTargets ? initialTargets.filter(target => qualifiedTarget(target, this.port)) : await listTargets(this.port, { signal }); }
     catch (error) {
       // The endpoint must be rechecked before polling again after a failure.
       this.#verifiedAt = -Infinity;
@@ -484,7 +492,7 @@ export function processExists(pid) {
   catch (error) { return error.code === "EPERM"; }
 }
 
-export async function monitorPaseo({ alive, sweep, signal, wait = () => delay(750, undefined, { signal }) }) {
+export async function monitorPaseo({ alive, sweep, signal, wait = () => delay(monitorIntervalMs, undefined, { signal }) }) {
   while (!signal.aborted && alive()) {
     try { await sweep(signal); }
     catch (error) {
@@ -492,6 +500,24 @@ export async function monitorPaseo({ alive, sweep, signal, wait = () => delay(75
     }
     if (!signal.aborted && alive()) await wait().catch(() => {});
   }
+}
+
+async function waitForDesktop({ port, alive, verifyOwnership, signal }) {
+  let verifiedAt = -Infinity;
+  while (!signal.aborted && alive()) {
+    if (performance.now() - verifiedAt >= ownershipIntervalMs && await verifyOwnership().catch(() => false)) {
+      verifiedAt = performance.now();
+    }
+    if (!signal.aborted && performance.now() - verifiedAt < ownershipIntervalMs) {
+      const targets = await listTargets(port, { signal }).catch(() => {
+        verifiedAt = -Infinity;
+        return [];
+      });
+      if (targets.length) return targets;
+    }
+    await delay(startupIntervalMs, undefined, { signal }).catch(() => {});
+  }
+  throw Error("未能验证 Paseo 的本机调试端口。请查看 Paseo 窗口并通过 Paseo IDE 重新启动。");
 }
 
 async function claimSupervisor(data, port) {
@@ -515,19 +541,36 @@ async function claimSupervisor(data, port) {
 }
 
 async function main() {
-  const [value, owner, bundled, hostVersion] = process.argv.slice(2);
+  const [value, owner, bundled, executable, desktopWait] = process.argv.slice(2);
   const port = debugPort(value);
   const pid = Number(owner);
+  const desktopWaitMs = Number(desktopWait);
   requireThat(Number.isSafeInteger(pid) && pid > 0 && processExists(pid), "The active Paseo process is unavailable.");
-  requireThat((await paseoProcesses()).some(process => process.pid === pid) && await ownedLoopbackListener(port, pid),
-    "The debug port does not belong to the verified local Paseo process.");
+  requireThat(executable && Number.isInteger(desktopWaitMs) && desktopWaitMs > 0 && desktopWaitMs <= 25000,
+    "Paseo Bridge requires an executable and a valid startup timeout.");
+  const startedAt = performance.now();
+  const alive = () => processExists(pid);
+  const verifyOwnership = async () => alive() && ownedLoopbackListener(port, pid);
+  const abort = new AbortController();
+  process.once("SIGINT", () => abort.abort());
+  process.once("SIGTERM", () => abort.abort());
+  const desktopSignal = AbortSignal.any([abort.signal, AbortSignal.timeout(desktopWaitMs)]);
   const checkout = resolve(import.meta.dirname, "../..");
-  const bundleDir = await realpath(bundled || resolve(checkout, "packages/explorer-ui/dist"));
-  const [{ version, host }, bundle] = await Promise.all([
-    readJson(resolve(bundleDir, "ui-build.json")),
-    readFile(resolve(bundleDir, "explorer.js"), "utf8"),
+  const bundleReady = realpath(bundled || resolve(checkout, "packages/explorer-ui/dist")).then(async directory => {
+    const [meta, source] = await Promise.all([
+      readJson(resolve(directory, "ui-build.json")), readFile(resolve(directory, "explorer.js"), "utf8"),
+    ]);
+    requireThat(meta.host === "paseo", "Run npm.cmd run build:paseo before starting Paseo IDE.");
+    return { directory, version: meta.version, source };
+  });
+  const [targets, bundle, hostVersion] = await Promise.all([
+    paseoProcesses().then(processes => {
+      requireThat(processes.some(process => process.pid === pid), "The active Paseo process could not be verified.");
+      return waitForDesktop({ port, alive, verifyOwnership, signal: desktopSignal });
+    }),
+    bundleReady,
+    readPaseoVersion(executable),
   ]);
-  requireThat(host === "paseo", "Run npm.cmd run build:paseo before starting Paseo IDE.");
   const paths = storagePaths();
   const release = await claimSupervisor(paths.data, port);
   // Status is an acknowledgement. Closing IPC does not own the supervisor lifetime.
@@ -535,20 +578,19 @@ async function main() {
     if (process.connected && process.send) process.send({ status }, () => {});
   };
   if (!release) {
+    requireThat(await verifyOwnership(), "The debug port does not belong to the verified local Paseo process.");
     announce("existing");
     return;
   }
-  const abort = new AbortController();
-  process.once("SIGINT", () => abort.abort());
-  process.once("SIGTERM", () => abort.abort());
+  announce("desktop");
   let supervisor;
   try {
-    const services = await createBridgeServices({ paths, distribution: resolve(bundleDir, "plugins"), hostVersion,
-      uiVersion: version, contextMenuSource: process.env.PASEO_IDE_CONTEXT_MENU_SOURCE || resolve(import.meta.dirname, "../LocalDiskContextMenu.cs") });
+    const services = await createBridgeServices({ paths, distribution: resolve(bundle.directory, "plugins"), hostVersion,
+      uiVersion: bundle.version, contextMenuSource: process.env.PASEO_IDE_CONTEXT_MENU_SOURCE || resolve(import.meta.dirname, "../LocalDiskContextMenu.cs") });
     let announced = false;
     supervisor = new Supervisor({
-      port, services, bundle,
-      verifyOwnership: () => processExists(pid) && ownedLoopbackListener(port, pid),
+      port, services, bundle: bundle.source,
+      verifyOwnership,
       onError: error => console.warn("Paseo IDE:", error),
       onReady: () => {
         if (announced) return;
@@ -556,9 +598,21 @@ async function main() {
         announce("ready");
       },
     });
+    let initialTargets = targets;
     await monitorPaseo({
-      alive: () => processExists(pid),
-      sweep: signal => supervisor.sweep(signal), signal: abort.signal,
+      alive,
+      sweep: signal => {
+        const polling = supervisor.sweep(signal, initialTargets);
+        initialTargets = undefined;
+        return polling;
+      },
+      signal: abort.signal,
+      wait: () => {
+        const interval = !announced && performance.now() - startedAt < startupWindowMs ? startupIntervalMs : monitorIntervalMs;
+        const ownershipDueIn = supervisor.ownershipDueIn;
+        return delay(ownershipDueIn > 0 ? Math.min(interval, Math.ceil(ownershipDueIn)) : interval,
+          undefined, { signal: abort.signal });
+      },
     });
   } finally { supervisor?.close(); await release(); }
 }
