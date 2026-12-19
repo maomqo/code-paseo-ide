@@ -1,6 +1,7 @@
 import { getLocale, selectLanguage, subscribeLanguage, translate, t } from './i18n';
 import { icons } from './icons';
 import {nativeMenuCheckSvg} from './components/menu-check';
+export { reconcilePaseoApplicationMenu } from './host/paseo-application-menu';
 import { ApplicationDialog } from './components/application-dialog';
 import type { LoginStartupActions } from './contracts/login-startup';
 import { LoginStartupController } from './features/startup/login-startup';

@@ -8,8 +8,11 @@ import { usesClippedMainLayout } from "../adapters/codex-layout-version";
 import { getBootstrapConfig } from "../bridge";
 import { CODE_MINIMAP_PREFERENCE,CodeMinimap,codeMinimapStyles } from "../code-minimap";
 import { mainPreviewStyles } from "../components/styles/main-preview";
-import { attachPaneDivider, paneDividerStyles } from '../components/pane-divider';
-import { thinScrollbarStyles, watchScrollActivity } from '../components/scroll-activity';
+import { attachPaneDivider, paneDividerStyles, paseoPaneDividerStyles } from '../components/pane-divider';
+import { attachVerticalScrollbar, thinScrollbarStyles, watchScrollActivity } from '../components/scroll-activity';
+import { copyFilePath } from '../components/path-clipboard';
+import { isPaseoDesktop } from '../adapters/paseo-desktop';
+import { diskLineComparison } from '../features/preview/disk-line-changes';
 import { nativeAppShellHeader } from "../host/native-preview-titlebar";
 import { CONVERSATION_ICON,CSV_PREVIEWER_ID,DIAGRAM_PREVIEWER_ID,MAIN_PREVIEW_ACTIVATE_EVENT,MAIN_PREVIEW_CLOSE_EVENT,MAIN_PREVIEW_DRAFT_EVENT,MAIN_PREVIEW_RELOAD_EVENT,MAIN_PREVIEW_SAVE_EVENT,MAIN_PREVIEW_TAG,MARKDOWN_PREVIEWER_ID } from "../core/preview/configuration";
 import { cloneView,firstVisibleLineOffset,formatBytes,isCsvPreviewPath,isDiagramPreviewPath,isMarkdownPreviewPath,isMediaPreviewView,normalizeState,officeDocumentKind,previewerIdForMediaKind,previewMethod,previewPackageId,restoreAttribute,selectionOffsetWithin,sourceLineCount,textPositionAtOffset,unsupportedCopy } from "../features/preview/view-state";
@@ -40,6 +43,11 @@ export class CodeCodexMainPreviewElement extends HTMLElement {
   readonly _shadow: ShadowRoot;
 
   readonly _tabList: HTMLElement;
+  readonly #tabOverflow: HTMLElement | undefined;
+  readonly #sizeObserver: ResizeObserver | undefined;
+  #contentScrollbar: ReturnType<typeof attachVerticalScrollbar> | undefined;
+  #richZoomViewport: ResizeObserver | undefined;
+  #previewZoom = 100;
 
   readonly _panelMount: HTMLElement;
 
@@ -109,6 +117,8 @@ export class CodeCodexMainPreviewElement extends HTMLElement {
   _observedNativeHeader: HTMLElement | null = null;
 
   _conversationTitle = "Conversation";
+  readonly _diskDiffPaths = new Set<string>();
+  readonly _sourcePaths = new Set<string>();
 
   readonly _clippedLayout: boolean;
   readonly _syncEditorDivider: () => void;
@@ -120,20 +130,54 @@ export class CodeCodexMainPreviewElement extends HTMLElement {
     const bootstrap = getBootstrapConfig();
     this._clippedLayout = usesClippedMainLayout(bootstrap.codexVersion ?? bootstrap.version);
     this._shadow = this.attachShadow({ mode: "open" });
+    const paseo = isPaseoDesktop();
+    const tabList = '<div class="tab-strip" role="tablist" aria-label="Conversation and file previews"></div>';
     this._shadow.innerHTML = `
-      <style>${mainPreviewStyles}${SURFACE_OPACITY_PREVIEW_CSS}${codeMinimapStyles}${paneDividerStyles}${thinScrollbarStyles('.preview-content:not(.code-source-scroller)')}</style>
+      <style>${mainPreviewStyles}${SURFACE_OPACITY_PREVIEW_CSS}${codeMinimapStyles}${paneDividerStyles}${paseoPaneDividerStyles}${thinScrollbarStyles('.preview-content:not(.code-source-scroller)')}</style>
       <div class="surface">
-        <div class="tab-strip" role="tablist" aria-label="Conversation and file previews"></div>
+        ${paseo ? `<div class="tab-bar-shell">
+          <div class="tab-strip-wrap" data-fade-left="false" data-fade-right="false">${tabList}</div>
+          <div class="tab-overflow-wrap" hidden>
+            <button class="tab-overflow-btn" type="button" aria-haspopup="menu" aria-expanded="false" data-window-no-drag>
+              <span class="tab-overflow-count"></span>${paneIcons.expand}
+            </button>
+            <div class="tab-overflow-menu paseo-preview-popover" role="menu" popover="auto"></div>
+          </div>
+        </div>` : tabList}
         <div class="panel-mount"></div>
       </div>
-      <div class="pane-divider editor-divider" role="separator" aria-orientation="vertical" tabindex="0"></div>
+      <div class="pane-divider editor-divider" part="editor-divider" role="separator" aria-orientation="vertical" tabindex="0"></div>
     `;
     this._tabList = this._required<HTMLElement>(".tab-strip");
     watchScrollActivity(this._shadow, '.preview-content:not(.code-source-scroller)');
     const divider = this._required<HTMLElement>('.editor-divider');
+    if (paseo) {
+      divider.setAttribute("data-window-no-drag", "");
+      divider.addEventListener("pointerdown", event => { if (event.button === 0) this.setAttribute("data-resizing", ""); });
+      divider.addEventListener("lostpointercapture", () => this.removeAttribute("data-resizing"));
+      this.#tabOverflow = this._required<HTMLElement>(".tab-overflow-wrap");
+      this.#configureMenu(this._required(".tab-overflow-btn"), this._required(".tab-overflow-menu"));
+      this._tabList.addEventListener("scroll", () => this.#syncTabOverflow(), { passive: true });
+      this._tabList.addEventListener("wheel", event => {
+        if (Math.abs(event.deltaY) <= Math.abs(event.deltaX) || this.#tabOverflow?.hidden) return;
+        event.preventDefault();
+        const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16
+          : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? this._tabList.clientWidth : 1;
+        this._tabList.scrollLeft += event.deltaY * unit;
+      }, { passive: false });
+      this.#sizeObserver = new ResizeObserver(() => {
+        this.#syncTabOverflow();
+      });
+    }
     divider.setAttribute('aria-label', parameterLanguage() === 'zh' ? '调整编辑器和会话宽度' : 'Resize editor and conversation');
     this._syncEditorDivider = attachPaneDivider(divider, () => {
-      const available = this.parentElement?.clientWidth ?? 0;
+      const available = this.#availableWidth(paseo);
+      if (paseo) {
+        const tree = this.parentElement?.querySelector('code-paseo-explorer[data-placement="inline"]');
+        return { current: this.getBoundingClientRect().width, minimum: 280,
+          maximum: Math.max(280, Math.floor(Math.min(available * .72, available - (tree?.getBoundingClientRect().width ?? 0) - 300))),
+          initial: Math.max(280, Math.round(available * .52)) };
+      }
       return {
         current: this.getBoundingClientRect().width,
         minimum: Math.round(available * .25),
@@ -141,22 +185,52 @@ export class CodeCodexMainPreviewElement extends HTMLElement {
         initial: Math.round(available * .52),
       };
     }, width => {
-      const available = this.parentElement?.clientWidth ?? 0;
-      if (available > 0) this.style.setProperty('--code-codex-editor-width', `${width / available * 100}%`);
-    });
+      const available = this.#availableWidth(paseo);
+      if (available > 0) this.style.setProperty(paseo ? "--code-paseo-editor-width" : "--code-codex-editor-width", `${width / available * 100}%`);
+    }, () => { if (paseo) this._persistPaseoEditorWidth(); });
     this._panelMount = this._required<HTMLElement>(".panel-mount");
     this._tabList.addEventListener("click", (event) => this._onTabListClick(event));
     this._tabList.addEventListener("keydown", (event) => this._onTabListKeyDown(event));
     this._shadow.addEventListener("keydown", (event) => this._onShadowKeyDown(event as KeyboardEvent));
+    if (paseo) {
+      this._panelMount.addEventListener("wheel", this.#onPreviewWheel, { passive: false, capture: true });
+      this._shadow.addEventListener("keydown", event => {
+        if (!(event instanceof KeyboardEvent) || !event.ctrlKey || event.altKey || event.metaKey ||
+            event.key !== "0" || this._state.activePath === null) return;
+        event.preventDefault();
+        event.stopPropagation();
+        this.#setPreviewZoom(100);
+      }, true);
+    }
     this._render();
   }
 
+  #availableWidth(paseo: boolean): number {
+    const parent = this.parentElement;
+    if (!parent) return 0;
+    if (!paseo || !parent.hasAttribute("data-code-paseo-row")) return parent.clientWidth;
+    const { paddingLeft, paddingRight } = getComputedStyle(parent);
+    return parent.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight);
+  }
+
   _languageCleanup: (() => void) | undefined;
+  _persistPaseoEditorWidth(): void {
+    const width = this.style.getPropertyValue("--code-paseo-editor-width");
+    if (!width) return;
+    try { localStorage.setItem("code-paseo:editor-width", width); } catch { /* Window width remains active. */ }
+  }
 
   connectedCallback(): void {
     if (this._connected) return;
     this._connected = true;
+    if (isPaseoDesktop()) {
+      try {
+        const width = localStorage.getItem("code-paseo:editor-width");
+        if (width && /^\d+(?:\.\d+)?%$/.test(width)) this.style.setProperty("--code-paseo-editor-width", width);
+      } catch { /* The default width still applies. */ }
+    }
     this._languageCleanup = localizeOwnedUi(this._shadow);
+    this.#sizeObserver?.observe(this._required(".surface"));
     this.ownerDocument.defaultView?.addEventListener("code-codex:plugin-loaded", this._onPluginLoaded);
     if (this._clippedLayout) this.dataset.clippedLayout = "true";
     this._render();
@@ -179,6 +253,11 @@ export class CodeCodexMainPreviewElement extends HTMLElement {
   _disposeDisconnected(): void {
     this._languageCleanup?.();this._languageCleanup = undefined;
     this._connected = false;
+    this.#sizeObserver?.disconnect();
+    this.#contentScrollbar?.dispose();
+    this.#contentScrollbar = undefined;
+    this.#richZoomViewport?.disconnect();
+    this.#richZoomViewport = undefined;
     this._codeMinimap?.dispose();
     this._codeMinimap = null;
     this.ownerDocument.defaultView?.removeEventListener("code-codex:plugin-loaded", this._onPluginLoaded);
@@ -201,17 +280,18 @@ export class CodeCodexMainPreviewElement extends HTMLElement {
   setSuspended(suspended: boolean): void {
     this._suspended = suspended;
     this._codeMinimap?.setSuspended(suspended);
+    this.#contentScrollbar?.pause(suspended);
     this.toggleAttribute("data-home-suspended", suspended);
     this._syncSuppression();
     this._announceColumnLayout();
   }
 
-  reparent(parent: Element): void {
+  reparent(parent: Element, before: Node | null = parent.firstChild): void {
     if (this.parentElement === parent) return;
     this._restoreSuppressedChildren();
     this._reparenting = true;
     try {
-      if (this.hasAttribute('data-editor-column')) parent.prepend(this);
+      if (this.hasAttribute('data-editor-column')) parent.insertBefore(this, before);
       else parent.append(this);
     } finally {
       this._reparenting = false;
@@ -224,18 +304,34 @@ export class CodeCodexMainPreviewElement extends HTMLElement {
     if (this.hasAttribute('data-editor-column')) this.ownerDocument.dispatchEvent(new Event('code-codex:editor-layout'));
   }
 
+  acceptPaseoDraft(path: string, draft: string, dirty: boolean): void {
+    const editor = this._state.editor;
+    if (editor?.path !== path) return;
+    const dirtyPaths = new Set(this._state.dirtyPaths);
+    if (dirty) dirtyPaths.add(path);
+    else dirtyPaths.delete(path);
+    this._state = { ...this._state, dirtyPaths: [...dirtyPaths], editor: { ...editor, draft, dirty } };
+    const tab = this._tabList.querySelector(`[data-path="${CSS.escape(path)}"]`);
+    tab?.parentElement?.toggleAttribute("data-dirty", dirty);
+    const trigger = this._panelMount.querySelector<HTMLElement>(".preview-actions-trigger");
+    if (trigger) trigger.dataset.dirty = String(dirty);
+  }
+
   get state(): MainPreviewState {
     const editor = this._state.editor;
     return {
       activePath: this._state.activePath,
       tabs: this._state.tabs.map((view) => cloneView(view)),
       enabledPreviewers: [...(this._state.enabledPreviewers ?? [])],
+      ...(this._state.dirtyPaths && { dirtyPaths: [...this._state.dirtyPaths] }),
+      ...(this._state.diskPaths && { diskPaths: { ...this._state.diskPaths } }),
       ...(editor
         ? {
           editor: {
             path: editor.path,
             draft: editor.draft,
             saving: editor.saving,
+            ...(editor.dirty === undefined ? {} : { dirty: editor.dirty }),
             ...(editor.error === undefined ? {} : { error: editor.error }),
           },
         }
@@ -265,6 +361,8 @@ export class CodeCodexMainPreviewElement extends HTMLElement {
       })()
       : undefined;
     const retainedPaths = new Set(nextState.tabs.map((view) => view.path));
+    for (const path of this._diskDiffPaths) if (!retainedPaths.has(path)) this._diskDiffPaths.delete(path);
+    for (const path of this._sourcePaths) if (!retainedPaths.has(path)) this._sourcePaths.delete(path);
     for (const path of this._tabIds.keys()) {
       if (!retainedPaths.has(path)) this._tabIds.delete(path);
     }
@@ -277,6 +375,7 @@ export class CodeCodexMainPreviewElement extends HTMLElement {
     const activeChanged = nextState.activePath !== this._state.activePath;
     const rovingStillExists = this._rovingPath === null || nextState.tabs.some((view) => view.path === this._rovingPath);
     this._state = nextState;
+    if (isPaseoDesktop()) this.hidden = nextState.tabs.length === 0;
     if (activeChanged || !rovingStillExists) this._rovingPath = nextState.activePath;
     this._render();
     this._syncSuppression();
@@ -323,12 +422,23 @@ export class CodeCodexMainPreviewElement extends HTMLElement {
 
   revealLine(requested: number): void {
     const path = this._state.activePath;
+    if (path) {
+      const dismissedDiff = this._diskDiffPaths.delete(path);
+      const view = this._state.tabs.find(tab => tab.path === path);
+      const needsSource = isPaseoDesktop() && view?.kind === "text" && !this._panelMount.querySelector(".literal-text, .code-editor");
+      if (needsSource) this._sourcePaths.add(path);
+      if (dismissedDiff || needsSource) this._render();
+    }
     queueMicrotask(() => {
       if (!this._connected || this._state.activePath !== path) return;
       const editor = this._panelMount.querySelector<HTMLTextAreaElement>('.code-editor');
       const source = editor ?? this._panelMount.querySelector<HTMLElement>('.literal-text');
       const scroller = editor ?? this._panelMount.querySelector<HTMLElement>('.preview-content');
-      if (!source || !scroller) return;
+      if (!source || !scroller) {
+        const panel = this._panelMount.querySelector<HTMLElement>(".preview-panel");
+        panel?.focus({ preventScroll: true });
+        return;
+      }
       const lines = (editor?.value ?? source.textContent ?? '').split(/\r\n|\r|\n/);
       const line = Math.min(requested - 1, lines.length - 1);
       const height = Number.parseFloat(getComputedStyle(source).lineHeight);
@@ -338,8 +448,21 @@ export class CodeCodexMainPreviewElement extends HTMLElement {
         for (let index = 0; index < line; index++) offset += lines[index]!.length + 1;
         editor.setSelectionRange(offset, offset);
       }
-      scroller.scrollTop = Math.max(0, (line - 2) * height);
+      const smooth = isPaseoDesktop() && !matchMedia("(prefers-reduced-motion: reduce)").matches;
+      scroller.scrollTo({ top: Math.max(0, (line - 2) * height), behavior: smooth ? "smooth" : "instant" });
       if (editor) this._syncEditorScroll(editor);
+      if (isPaseoDesktop()) {
+        const position = this._panelMount.querySelector(".preview-status-position");
+        if (position) position.textContent = `Ln ${line + 1}, Col 1`;
+        const code = this._panelMount.querySelector(".syntax-code");
+        code?.querySelector(".paseo-jump-line")?.remove();
+        const pulse = this.ownerDocument.createElement("span");
+        pulse.className = "paseo-jump-line";
+        pulse.setAttribute("aria-hidden", "true");
+        pulse.style.setProperty("--jump-line", String(line));
+        pulse.addEventListener("animationend", () => pulse.remove(), { once: true });
+        code?.append(pulse);
+      }
     });
   }
 
@@ -375,19 +498,20 @@ export class CodeCodexMainPreviewElement extends HTMLElement {
       const slot = this.ownerDocument.createElement("div");
       const active = view.path === this._state.activePath;
       slot.className = `tab-slot file${active ? " active" : ""}`;
+      slot.toggleAttribute("data-dirty", this._state.dirtyPaths?.includes(view.path) ?? false);
 
       const tab = this.ownerDocument.createElement("button");
       tab.type = "button";
       tab.className = "preview-tab";
       tab.id = this._tabId(view.path);
-      tab.title = view.path;
+      tab.title = this._state.diskPaths?.[view.path] ?? view.path;
       tab.setAttribute("role", "tab");
       tab.setAttribute("aria-selected", String(active));
       tab.setAttribute("aria-controls", this._panelId(view.path));
       tab.tabIndex = this._rovingPath === view.path ? 0 : -1;
       tab.dataset.tabKind = "file";
       tab.dataset.path = view.path;
-      tab.append(this._staticIcon(paneFileIcon(view.name), "tab-icon"), this._textSpan(view.name, "tab-label"));
+      tab.append(this.#fileTabIcon(view.name), this._textSpan(view.name, "tab-label"));
 
       const close = this.ownerDocument.createElement("button");
       close.type = "button";
@@ -401,9 +525,130 @@ export class CodeCodexMainPreviewElement extends HTMLElement {
     }
 
     this._tabList.replaceChildren(fragment);
+    if (this.#tabOverflow) {
+      const showTabs = parameterLanguage() === "zh" ? "查看全部已打开标签" : "Show all open tabs";
+      const button = this._required<HTMLButtonElement>(".tab-overflow-btn");
+      button.title = showTabs;
+      button.setAttribute("aria-label", `${showTabs} (${this._state.tabs.length})`);
+      this._required(".tab-overflow-count").textContent = String(this._state.tabs.length);
+      this.#syncTabOverflow();
+      const menu = this._required<HTMLElement>(".tab-overflow-menu");
+      if (menu.matches(":popover-open")) this.#renderOverflowItems(menu);
+    }
+  }
+
+  #fileTabIcon(name: string): HTMLElement {
+    const file = getFileIcon(name);
+    const icon = this._staticIcon(paneFileIcon(file), "tab-icon");
+    if (this.#tabOverflow) {
+      icon.dataset.fileKind = file.kind;
+      icon.dataset.fileCategory = file.category;
+    }
+    return icon;
+  }
+
+  #syncTabOverflow(): void {
+    if (!this.#tabOverflow) return;
+    const strip = this._tabList;
+    const wrap = strip.parentElement!;
+    const barWidth = wrap.parentElement!.clientWidth;
+    const overflow = barWidth > 0 && strip.scrollWidth > barWidth + 2;
+    if (this.#tabOverflow.hidden === overflow) {
+      if (!overflow) this._required<HTMLElement>(".tab-overflow-menu").hidePopover();
+      this.#tabOverflow.hidden = !overflow;
+    }
+    wrap.dataset.fadeLeft = String(strip.scrollLeft > 4);
+    wrap.dataset.fadeRight = String(strip.scrollLeft + strip.clientWidth < strip.scrollWidth - 4);
+  }
+
+  #configureMenu(button: HTMLButtonElement, menu: HTMLElement): void {
+    menu.addEventListener("toggle", () => button.setAttribute("aria-expanded", String(menu.matches(":popover-open"))));
+    button.addEventListener("click", () => {
+      if (menu.matches(":popover-open")) {
+        menu.hidePopover();
+        return;
+      }
+      if (menu.classList.contains("tab-overflow-menu")) this.#renderOverflowItems(menu);
+      const anchor = button.getBoundingClientRect();
+      (menu.showPopover as (options: { source: HTMLElement }) => void)({ source: button });
+      const width = menu.offsetWidth;
+      const height = menu.offsetHeight;
+      const { clientWidth, clientHeight } = this.ownerDocument.documentElement;
+      menu.style.left = `${Math.max(4, Math.min(anchor.right - width, clientWidth - width - 4))}px`;
+      menu.style.top = `${Math.max(4, Math.min(anchor.bottom + 4, clientHeight - height - 4))}px`;
+      menu.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus({ preventScroll: true });
+    });
+    menu.addEventListener("keydown", event => {
+      const items = [...menu.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
+      const index = items.indexOf(this._shadow.activeElement as HTMLButtonElement);
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        menu.hidePopover();
+        button.focus();
+        return;
+      }
+      const next = event.key === "ArrowDown" ? items[(index + 1) % items.length]
+        : event.key === "ArrowUp" ? items[(index + items.length - 1) % items.length]
+        : event.key === "Home" ? items[0] : event.key === "End" ? items.at(-1) : undefined;
+      if (next) {
+        event.preventDefault();
+        next.focus();
+      }
+    });
+  }
+
+  #renderOverflowItems(menu: HTMLElement): void {
+    const doc = this.ownerDocument;
+    const chinese = parameterLanguage() === "zh";
+    menu.replaceChildren(...this._state.tabs.map(view => {
+      const row = doc.createElement("div");
+      row.className = "tab-overflow-row";
+      row.setAttribute("role", "none");
+      row.toggleAttribute("data-active", view.path === this._state.activePath);
+      const item = doc.createElement("button");
+      item.type = "button";
+      item.className = "tab-overflow-item";
+      item.setAttribute("role", "menuitem");
+      item.title = this._state.diskPaths?.[view.path] ?? view.path;
+      item.append(this.#fileTabIcon(view.name), this._textSpan(view.name, "tab-label"));
+      if (this._state.dirtyPaths?.includes(view.path)) {
+        const dirty = this._textSpan("", "tab-overflow-dirty");
+        dirty.title = chinese ? "未保存" : "Unsaved";
+        item.append(dirty);
+      }
+      item.onclick = () => {
+        const tab = this._tabForPath(view.path);
+        if (!tab) return;
+        menu.hidePopover();
+        this._activateTab(tab);
+        const active = this._tabForPath(this._state.activePath);
+        active?.focus({ preventScroll: true });
+        active?.scrollIntoView({ block: "nearest", inline: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+      };
+      const close = doc.createElement("button");
+      close.type = "button";
+      close.className = "tab-overflow-close";
+      close.setAttribute("role", "menuitem");
+      close.title = chinese ? `关闭 ${view.name}` : `Close ${view.name}`;
+      close.setAttribute("aria-label", close.title);
+      close.innerHTML = paneIcons.close;
+      close.onclick = () => {
+        const index = [...menu.children].indexOf(row);
+        this._dispatchClose(view.path);
+        if (menu.matches(":popover-open")) menu.children[Math.min(index, menu.children.length - 1)]?.querySelector("button")?.focus();
+        else this._focusActiveTab();
+      };
+      row.append(item, close);
+      return row;
+    }));
   }
 
   _renderPanel(): void {
+    this.#contentScrollbar?.dispose();
+    this.#contentScrollbar = undefined;
+    this.#richZoomViewport?.disconnect();
+    this.#richZoomViewport = undefined;
     this._codeMinimap?.dispose();
     this._codeMinimap = null;
     this._cancelPdfPreview();
@@ -432,43 +677,51 @@ export class CodeCodexMainPreviewElement extends HTMLElement {
 
     const metaBar = this.ownerDocument.createElement("header");
     metaBar.className = "preview-meta-bar";
-    metaBar.append(this._staticIcon(paneFileIcon(view.name), "panel-icon"));
     const displayPath = view.kind === "git-diff" ? view.sourcePath : view.path.startsWith('local-file://') ? view.name : view.path;
     const location = this._textSpan(displayPath, "preview-location");
-    location.title = displayPath;
+    location.title = this._state.diskPaths?.[view.path] ?? displayPath;
     const editor = this._state.editor?.path === view.path ? this._state.editor : undefined;
+    const paseo = isPaseoDesktop();
+    const chinese = parameterLanguage() === "zh";
+    const textView = view.kind === "text" || view.kind === "empty";
+    const sourceOnly = this._sourcePaths.has(view.path);
+    const comparison = paseo && (view.kind === "text" || view.kind === "empty") && view.diskChangeBase !== undefined
+      ? diskLineComparison(view.diskChangeBase, view.kind === "text" ? view.text : "") : [];
+    const showDiskDiff = comparison.length > 0 && this._diskDiffPaths.has(view.path);
+    const actions = this.ownerDocument.createElement("div");
+    actions.className = "preview-meta-actions";
+    if (!paseo) metaBar.append(this._staticIcon(paneFileIcon(view.name), "panel-icon"));
     const markdownEditing = Boolean(
-      editor &&
+      !sourceOnly && editor &&
       (view.kind === "text" || view.kind === "empty") &&
       this._state.enabledPreviewers?.includes(MARKDOWN_PREVIEWER_ID) === true &&
       isMarkdownPreviewPath(view.path),
     );
-    const markdownPreview = view.kind === "text" &&
+    const markdownPreview = !sourceOnly && view.kind === "text" &&
       this._state.enabledPreviewers?.includes(MARKDOWN_PREVIEWER_ID) === true &&
       isMarkdownPreviewPath(view.path) &&
       !editor;
-    const csvPreview = (view.kind === "text" || view.kind === "empty") &&
+    const csvPreview = !sourceOnly && (view.kind === "text" || view.kind === "empty") &&
       this._state.enabledPreviewers?.includes(CSV_PREVIEWER_ID) === true &&
       isCsvPreviewPath(view.path) &&
       !editor;
-    const diagramPreview = (view.kind === "text" || view.kind === "empty") &&
+    const diagramPreview = !sourceOnly && (view.kind === "text" || view.kind === "empty") &&
       this._state.enabledPreviewers?.includes(DIAGRAM_PREVIEWER_ID) === true &&
       isDiagramPreviewPath(view.path) &&
       !editor;
     const metadata = `${markdownEditing ? "Rendered Markdown edit · " : markdownPreview ? "Markdown preview · " : csvPreview ? "CSV preview · " : diagramPreview ? "Diagram preview · " : ""}${this._metadataFor(view)}`;
-    metaBar.append(location, this._textSpan(metadata, "preview-metadata"));
-    if ((view.kind === 'text' || view.kind === 'empty') && view.editable) {
+    metaBar.append(location, actions);
+    if (!paseo) actions.append(this._textSpan(metadata, "preview-metadata"));
+    if (!paseo && textView && view.editable) {
       const button = this.ownerDocument.createElement('button');
-      const chinese = parameterLanguage() === 'zh';
       button.type = 'button';
       button.className = 'preview-edit-toggle';
       button.textContent = editor ? (chinese ? '退出编辑' : 'Exit editing') : (chinese ? '编辑' : 'Edit');
       button.disabled = editor?.saving === true;
-      button.addEventListener('click', () => this.dispatchEvent(new Event('cle-main-preview-toggle-edit')));
-      metaBar.append(button);
+      button.onclick = () => this.dispatchEvent(new Event('cle-main-preview-toggle-edit'));
+      actions.append(button);
     }
-    if (editor) {
-      const chinese = parameterLanguage() === 'zh';
+    if (!paseo && editor) {
       for (const [label, shortcut, copy] of [
         [chinese ? '保存' : 'Save', 'Control+S', false],
         [chinese ? '另存为' : 'Save As', 'Control+Shift+S', true],
@@ -480,8 +733,8 @@ export class CodeCodexMainPreviewElement extends HTMLElement {
         button.title = `${label} (${shortcut.replace('Control', 'Ctrl')})`;
         button.setAttribute('aria-keyshortcuts', shortcut);
         button.disabled = editor.saving;
-        button.addEventListener('click', () => this._dispatchPathEvent(MAIN_PREVIEW_SAVE_EVENT, { path: view.path, copy }));
-        metaBar.append(button);
+        button.onclick = () => this._dispatchPathEvent(MAIN_PREVIEW_SAVE_EVENT, { path: view.path, copy });
+        actions.append(button);
       }
     }
 
@@ -489,39 +742,264 @@ export class CodeCodexMainPreviewElement extends HTMLElement {
     content.className = "preview-content";
     if (editor) content.classList.add("editor-mode");
     if (markdownEditing) content.classList.add("markdown-editor-mode");
-    this._renderViewContent(content, view, editor);
+    if (showDiskDiff && (view.kind === "text" || view.kind === "empty")) {
+      content.classList.remove("editor-mode", "markdown-editor-mode");
+      const current = (view.kind === "text" ? view.text : "").split(/\r\n|\r|\n/);
+      const diff = this.ownerDocument.createElement("pre");
+      diff.className = "git-diff-reader";
+      for (const change of comparison) {
+        diff.append(this._textSpan(`@@ ${change.line} @@`, "git-diff-line git-diff-line-hunk"));
+        for (const text of change.removed) diff.append(this._textSpan(`-${text.replace(/\n$/, "")}`, "git-diff-line git-diff-line-remove"));
+        for (const text of current.slice(change.line - 1, change.line - 1 + change.count))
+          diff.append(this._textSpan(`+${text}`, "git-diff-line git-diff-line-add"));
+      }
+      content.append(diff);
+    } else this._renderViewContent(content, view, editor);
     const source = content.querySelector<HTMLElement>(".code-editor,.literal-text");
-    if (source && (view.kind === "text" || view.kind === "empty")) {
-      const surface = this.ownerDocument.createElement("div");
-      surface.className = "code-surface";
-      surface.append(content);
-      const minimap = new CodeMinimap(surface, editor ? source : content, source, this._minimapEnabled, view.kind === "text" && view.truncated);
+    panel.append(metaBar);
+    if (source && textView) {
+      const codeSurface = this.ownerDocument.createElement("div");
+      codeSurface.className = "code-surface";
+      codeSurface.append(content);
+      const minimap = new CodeMinimap(codeSurface, editor ? source : content, source, this._minimapEnabled,
+        view.kind === "text" && view.truncated, paseo ? this.#onPreviewWheel : undefined);
       this._codeMinimap = minimap;
       minimap.setSource(editor?.draft ?? (view.kind === "text" ? view.text : ""), this._highlightedSource(view.path, editor?.draft ?? (view.kind === "text" ? view.text : "")));
       minimap.setSuspended(this._suspended);
+      panel.append(codeSurface);
+    } else if (paseo) {
+      const frame = this.ownerDocument.createElement("div");
+      frame.className = "preview-scroll-frame";
+      if (!content.querySelector(".git-diff-reader")) {
+        const zoomContent = this.ownerDocument.createElement("div");
+        zoomContent.className = "preview-zoom-content";
+        zoomContent.append(...content.childNodes);
+        content.append(zoomContent);
+        // Keep the rich viewer's original viewport size under CSS zoom so
+        // fit-to-pane media grows and the outer viewport can scroll both axes.
+        this.#richZoomViewport = new ResizeObserver(() => {
+          zoomContent.style.setProperty("--cle-preview-viewport-width", content.clientWidth + "px");
+          zoomContent.style.setProperty("--cle-preview-viewport-height", content.clientHeight + "px");
+          this.#contentScrollbar?.refresh();
+        });
+        this.#richZoomViewport.observe(content);
+      }
+      frame.append(content);
+      panel.append(frame);
+      this.#contentScrollbar = attachVerticalScrollbar(content, 'editor', frame, this.#onPreviewWheel);
+      this.#contentScrollbar.pause(this._suspended);
+    } else panel.append(content);
+    if (!paseo && this._codeMinimap) {
       const toggle = this.ownerDocument.createElement("button");
       toggle.type = "button";
       toggle.className = "minimap-toggle";
       toggle.title = "Toggle code minimap";
-      toggle.setAttribute("aria-label", "Toggle code minimap");
+      toggle.setAttribute("aria-label", toggle.title);
       toggle.setAttribute("aria-pressed", String(this._minimapEnabled));
       toggle.innerHTML = paneIcons.minimap;
-      toggle.addEventListener("click", () => {
-        this._minimapEnabled = !this._minimapEnabled;
-        runtimeEvent("code-minimap", "preference", this._minimapEnabled ? "enabled" : "disabled");
+      toggle.onclick = () => {
+        this.#toggleMinimap();
         toggle.setAttribute("aria-pressed", String(this._minimapEnabled));
-        minimap.setEnabled(this._minimapEnabled);
-        try { this.ownerDocument.defaultView?.localStorage.setItem(CODE_MINIMAP_PREFERENCE, String(this._minimapEnabled)); }
-        catch { runtimeEvent("code-minimap", "preference save", "unavailable"); }
-      });
-      metaBar.append(toggle);
-      panel.append(metaBar, surface);
-    } else panel.append(metaBar, content);
+      };
+      actions.append(toggle);
+    }
+    if (paseo) {
+      this.#renderPaseoActions(actions, view, editor, comparison, showDiskDiff, location.title);
+      const status = this.ownerDocument.createElement("footer");
+      status.className = "preview-statusbar";
+      const position = this._textSpan("", "preview-status-position");
+      const input = content.querySelector<HTMLTextAreaElement>(".code-editor");
+      const updatePosition = () => {
+        if (!textView) return;
+        const selection = (this._shadow as ShadowRoot & { getSelection?: () => Selection | null }).getSelection?.()
+          ?? this.ownerDocument.getSelection();
+        const offset = input ? input.selectionStart
+          : source ? selectionOffsetWithin(source, selection?.focusNode ?? null, selection?.focusOffset ?? 0) ?? 0 : 0;
+        const before = (input?.value ?? (view.kind === "text" ? view.text : "")).slice(0, offset).split(/\r\n|\r|\n/);
+        position.textContent = `Ln ${before.length}, Col ${before.at(-1)!.length + 1}`;
+      };
+      content.addEventListener("input", updatePosition);
+      content.addEventListener("keyup", updatePosition);
+      content.addEventListener("pointerup", updatePosition);
+      content.addEventListener("select", updatePosition);
+      updatePosition();
+      if (textView) {
+        const text = view.kind === "text" ? view.text : "";
+        const ending = view.lineEnding ?? (/\r\n/.test(text) ? "crlf" : /\r/.test(text) ? "mixed" : "lf");
+        const language = this._highlightedSource(view.path, text).language;
+        const names: Record<string, string> = { typescript: "TypeScript", javascript: "JavaScript", json: "JSON",
+          css: "CSS", html: "HTML", cpp: "C++", csharp: "C#", sql: "SQL", plain: chinese ? "纯文本" : "Plain Text" };
+        const format = this.ownerDocument.createElement("span");
+        format.className = "preview-status-text";
+        format.append(this._textSpan(`UTF-8 · ${ending === "none" ? "LF" : ending.toUpperCase()} · `, "preview-status-format"),
+          this._textSpan(names[language] ?? language.charAt(0).toUpperCase() + language.slice(1), "preview-status-language"));
+        status.append(format, this._textSpan(
+          "· " + (editor ? (chinese ? "编辑中" : "Editing") : (chinese ? "只读" : "Read-only")),
+          "preview-status-mode"));
+      } else status.append(this._textSpan(this._metadataFor(view), "preview-status-language"));
+      status.append(position);
+      const zoom = this.ownerDocument.createElement("button");
+      zoom.type = "button";
+      zoom.className = "preview-zoom-reset";
+      zoom.title = chinese ? "点击重置为 100% (Ctrl+0)" : "Reset to 100% (Ctrl+0)";
+      zoom.onclick = () => {
+        panel.focus({ preventScroll: true });
+        this.#setPreviewZoom(100);
+      };
+      status.append(zoom);
+      panel.append(status);
+    }
     this._panelMount.replaceChildren(panel);
+    if (paseo) this.#applyPreviewZoom();
+  }
+
+  #onPreviewWheel = (event: WheelEvent): boolean => {
+    if (!event.ctrlKey || event.altKey || this._state.activePath === null) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.deltaY) this.#setPreviewZoom(this.#previewZoom - Math.sign(event.deltaY) * 10);
+    return true;
+  };
+
+  #setPreviewZoom(percent: number): void {
+    const zoom = Math.min(200, Math.max(70, percent));
+    if (zoom === this.#previewZoom) return;
+    this.#previewZoom = zoom;
+    this.#applyPreviewZoom();
+    this._codeMinimap?.refreshGeometry();
+    this.#contentScrollbar?.refresh();
+  }
+
+  #applyPreviewZoom(): void {
+    const panel = this._panelMount.querySelector<HTMLElement>(".preview-panel");
+    if (!panel) return;
+    panel.style.setProperty("--cle-preview-zoom", String(this.#previewZoom / 100));
+    panel.toggleAttribute("data-zoomed", this.#previewZoom !== 100);
+    const reset = panel.querySelector<HTMLButtonElement>(".preview-zoom-reset")!;
+    reset.textContent = `${this.#previewZoom}%`;
+    reset.hidden = this.#previewZoom === 100;
+  }
+
+  #toggleMinimap(): void {
+    this._minimapEnabled = !this._minimapEnabled;
+    runtimeEvent("code-minimap", "preference", this._minimapEnabled ? "enabled" : "disabled");
+    this._codeMinimap?.setEnabled(this._minimapEnabled);
+    try { this.ownerDocument.defaultView?.localStorage.setItem(CODE_MINIMAP_PREFERENCE, String(this._minimapEnabled)); }
+    catch { runtimeEvent("code-minimap", "preference save", "unavailable"); }
+  }
+
+  #renderPaseoActions(actions: HTMLElement, view: MainPreviewFileView, editor: MainPreviewEditorState | undefined,
+    comparison: ReturnType<typeof diskLineComparison>, showDiskDiff: boolean, diskPath: string): void {
+    const doc = this.ownerDocument;
+    const label = (zh: string, en: string) => parameterLanguage() === "zh" ? zh : en;
+    const trigger = doc.createElement("button");
+    trigger.type = "button";
+    trigger.className = "preview-actions-trigger";
+    trigger.dataset.dirty = String(this._state.dirtyPaths?.includes(view.path) ?? false);
+    trigger.textContent = "+";
+    trigger.title = label("文件操作", "File actions");
+    trigger.setAttribute("aria-label", trigger.title);
+    trigger.setAttribute("aria-haspopup", "menu");
+    trigger.setAttribute("aria-expanded", "false");
+    trigger.setAttribute("data-window-no-drag", "");
+    const menu = doc.createElement("div");
+    menu.className = "preview-actions-menu paseo-preview-popover";
+    menu.setAttribute("role", "menu");
+    menu.setAttribute("popover", "auto");
+    this.#configureMenu(trigger, menu);
+    const separator = () => {
+      const line = doc.createElement("div");
+      line.setAttribute("role", "separator");
+      menu.append(line);
+    };
+    const item = (action: string, name: string, run: () => void, options: {
+      shortcut?: string; checked?: boolean; disabled?: boolean; detail?: string; keepOpen?: boolean;
+    } = {}) => {
+      const button = doc.createElement("button");
+      button.type = "button";
+      button.dataset.previewAction = action;
+      button.setAttribute("role", options.checked === undefined ? "menuitem" : "menuitemcheckbox");
+      if (options.checked !== undefined) button.setAttribute("aria-checked", String(options.checked));
+      button.disabled = options.disabled ?? false;
+      button.append(this._textSpan(name, "preview-action-label"));
+      const hint = this._textSpan(options.detail ?? "", "preview-action-detail");
+      if (options.shortcut) hint.append(doc.createElement("kbd"));
+      const keys = hint.querySelector("kbd");
+      if (keys) keys.textContent = options.shortcut!;
+      const tick = this._textSpan("✓", "preview-action-check");
+      tick.setAttribute("aria-hidden", "true");
+      tick.hidden = options.checked !== true;
+      hint.append(tick);
+      button.append(hint);
+      button.onclick = () => {
+        if (!options.keepOpen) { menu.hidePopover(); trigger.focus({ preventScroll: true }); }
+        run();
+      };
+      menu.append(button);
+      return { button, hint, tick };
+    };
+    const text = view.kind === "text" || view.kind === "empty";
+    if (text && view.editable) {
+      const save = (copy: boolean) => this._dispatchPathEvent(MAIN_PREVIEW_SAVE_EVENT, { path: view.path, copy });
+      const { hint } = item("save", label("保存", "Save"), () => save(false), { shortcut: "Ctrl+S", disabled: editor?.saving === true });
+      hint.prepend(this._textSpan("", "preview-action-dirty"));
+      item("save-as", label("另存为…", "Save As…"), () => save(true), { shortcut: "Ctrl+Shift+S", disabled: editor?.saving === true });
+      separator();
+      item("edit", label("切换编辑 / 只读", "Toggle Edit / Read-Only"),
+        () => this.dispatchEvent(new Event("cle-main-preview-toggle-edit")),
+        { checked: !!editor, disabled: editor?.saving === true, detail: editor ? label("编辑中", "Editing") : label("只读", "Read-only") });
+    }
+    if (text) {
+      if (comparison.length) {
+        const added = comparison.reduce((sum, change) => sum + change.count, 0);
+        const removed = comparison.reduce((sum, change) => sum + change.removed.length, 0);
+        const { hint } = item("diff", label("行级 Diff 对比", "Inline Disk Diff"), () => {
+          if (showDiskDiff) this._diskDiffPaths.delete(view.path);
+          else this._diskDiffPaths.add(view.path);
+          this._renderPanel();
+          this._panelMount.querySelector<HTMLButtonElement>(".preview-actions-trigger")?.focus();
+        }, { checked: showDiskDiff });
+        hint.prepend(this._textSpan(`+${added}`, "preview-diff-added"), this._textSpan(`-${removed}`, "preview-diff-deleted"));
+      }
+      const minimap = item("minimap", label("代码缩略图", "Code Minimap"), () => {
+        this.#toggleMinimap();
+        minimap.button.setAttribute("aria-checked", String(this._minimapEnabled));
+        minimap.tick.hidden = !this._minimapEnabled;
+      }, { checked: this._minimapEnabled });
+      if (this._usesRenderedText(view.path, !!editor)) {
+        const source = this._sourcePaths.has(view.path);
+        item("source", label("切换源码 / 预览", "Toggle Source / Preview"), () => {
+          if (source) this._sourcePaths.delete(view.path);
+          else {
+            this._sourcePaths.add(view.path);
+            this._diskDiffPaths.delete(view.path);
+          }
+          this._renderPanel();
+          this._panelMount.querySelector<HTMLButtonElement>(".preview-actions-trigger")?.focus();
+        }, { detail: source ? label("源码", "Source") : label("预览", "Preview") });
+      }
+      separator();
+    }
+    const copy = item("copy-path", label("复制文件路径", "Copy File Path"), () => {
+      void copyFilePath(doc, diskPath).then(copied => {
+        if (!copied || !copy.button.isConnected) return;
+        copy.tick.hidden = false;
+        setTimeout(() => { copy.tick.hidden = true; }, 1200);
+      });
+    }, { keepOpen: true });
+    actions.append(trigger, menu);
+  }
+
+  _usesRenderedText(path: string, editing: boolean): boolean {
+    const enabled = this._state.enabledPreviewers ?? [];
+    return (enabled.includes(MARKDOWN_PREVIEWER_ID) && isMarkdownPreviewPath(path)) ||
+      (!editing && ((enabled.includes(CSV_PREVIEWER_ID) && isCsvPreviewPath(path)) ||
+        (enabled.includes(DIAGRAM_PREVIEWER_ID) && isDiagramPreviewPath(path))));
   }
 
   _renderViewContent(content: HTMLElement, view: MainPreviewFileView, editor?: MainPreviewEditorState): void {
-    const optionalKind = (view.kind === 'text' || view.kind === 'empty')
+    const sourceOnly = this._sourcePaths.has(view.path);
+    const optionalKind = (view.kind === 'text' || view.kind === 'empty') && !sourceOnly
       ? isMarkdownPreviewPath(view.path) ? 'markdown' : !editor && isCsvPreviewPath(view.path) ? 'csv' : !editor && isDiagramPreviewPath(view.path) ? 'diagram' : undefined
       : previewPackageId(view.kind) ? view.kind : undefined;
     const optionalId = optionalKind && previewPackageId(optionalKind);
@@ -543,7 +1021,7 @@ export class CodeCodexMainPreviewElement extends HTMLElement {
       }
     }
     if (editor && (view.kind === "text" || view.kind === "empty")) {
-      if (this._state.enabledPreviewers?.includes(MARKDOWN_PREVIEWER_ID) && isMarkdownPreviewPath(view.path)) {
+      if (!sourceOnly && this._state.enabledPreviewers?.includes(MARKDOWN_PREVIEWER_ID) && isMarkdownPreviewPath(view.path)) {
         content.append(this._markdownEditor(view, editor));
         this._appendEditorError(content, view, editor);
         return;
@@ -609,15 +1087,15 @@ export class CodeCodexMainPreviewElement extends HTMLElement {
           content.append(this._statePanel("Empty file", "This file is empty.", "empty", view));
           return;
         }
-        if (this._state.enabledPreviewers?.includes(MARKDOWN_PREVIEWER_ID) && isMarkdownPreviewPath(view.path)) {
+        if (!sourceOnly && this._state.enabledPreviewers?.includes(MARKDOWN_PREVIEWER_ID) && isMarkdownPreviewPath(view.path)) {
           content.append(this._markdownReader(view));
           return;
         }
-        if (this._state.enabledPreviewers?.includes(CSV_PREVIEWER_ID) && isCsvPreviewPath(view.path)) {
+        if (!sourceOnly && this._state.enabledPreviewers?.includes(CSV_PREVIEWER_ID) && isCsvPreviewPath(view.path)) {
           content.append(this._csvReader(view));
           return;
         }
-        if (this._state.enabledPreviewers?.includes(DIAGRAM_PREVIEWER_ID) && isDiagramPreviewPath(view.path)) {
+        if (!sourceOnly && this._state.enabledPreviewers?.includes(DIAGRAM_PREVIEWER_ID) && isDiagramPreviewPath(view.path)) {
           content.append(this._diagramReader(view));
           return;
         }

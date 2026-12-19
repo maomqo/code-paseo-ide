@@ -266,6 +266,7 @@ export interface MainPreviewTextView extends MainPreviewFileBase {
   readonly version?: string;
   readonly lineEnding?: MainPreviewLineEnding;
   readonly diskChanges?: readonly DiskLineChange[];
+  readonly diskChangeBase?: string;
 }
 
 export interface MainPreviewGitDiffView extends MainPreviewFileBase {
@@ -283,6 +284,7 @@ export interface MainPreviewEmptyView extends MainPreviewFileBase {
   readonly version?: string;
   readonly lineEnding?: MainPreviewLineEnding;
   readonly diskChanges?: readonly DiskLineChange[];
+  readonly diskChangeBase?: string;
 }
 
 export interface MainPreviewMediaView extends MainPreviewFileBase {
@@ -335,10 +337,13 @@ export interface MainPreviewState {
   readonly activePath: string | null;
   readonly tabs: readonly MainPreviewFileView[];
   readonly enabledPreviewers?: readonly string[];
+  readonly dirtyPaths?: readonly string[];
+  readonly diskPaths?: Readonly<Record<string, string>>;
   readonly editor?: MainPreviewEditorState;
 }
 
 export interface MainPreviewEditorState {
+  readonly dirty?: boolean;
   readonly path: string;
   readonly draft: string;
   readonly saving: boolean;

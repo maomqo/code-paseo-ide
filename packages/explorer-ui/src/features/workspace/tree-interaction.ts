@@ -492,7 +492,19 @@ runTypeahead(character: string): void {
     }
     const name=document.createElement("span");
     name.className="node-name";
-    name.textContent=node.name;
+    if (expandable && this.host.element.localName === "code-paseo-explorer") {
+      const folder = document.createElement("span");
+      folder.className = "node-icon";
+      folder.dataset.iconKind = "folder";
+      folder.setAttribute("aria-hidden", "true");
+      folder.innerHTML = icons.folder;
+      const label = document.createElement("span");
+      label.className = "node-name-label";
+      label.textContent = node.name;
+      name.append(folder, label);
+    } else {
+      name.textContent=node.name;
+    }
     element.append(leading,name);
 
     if(node.change) {

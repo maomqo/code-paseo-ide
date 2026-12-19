@@ -4,7 +4,7 @@ export const paneDividerStyles = `
     position: absolute;
     inset-block: 0;
     z-index: 10;
-    width: var(--code-codex-pane-gap, 8px);
+    width: 6px;
     padding: 0;
     border: 0;
     background: transparent;
@@ -15,17 +15,40 @@ export const paneDividerStyles = `
   .pane-divider::before {
     content: "";
     position: absolute;
-    inset-block-start: calc(50% - 14px);
-    inset-inline-start: calc(50% - 1.5px);
+    inset-block: 0;
+    inset-inline-start: 2px;
+    width: 2px;
+    background: transparent;
+  }
+  .pane-divider:is(:hover, :focus-visible, [data-dragging])::before {
+    background: var(--cle-signal, #20744A);
+  }
+  .pane-divider:focus-visible { outline: none; }
+`;
+
+export const paseoPaneDividerStyles = `
+  .pane-divider[data-window-no-drag] {
+    inset-inline-end: 0;
+    width: 10px;
+    display: grid;
+    place-items: center;
+    -webkit-app-region: no-drag;
+    user-select: none;
+  }
+  .pane-divider[data-window-no-drag]::before {
+    position: static;
     width: 3px;
     height: 28px;
     border-radius: 999px;
-    background: var(--code-codex-grab-idle, GrayText);
+    background: var(--cle-rule-focus);
+    opacity: .55;
+    transition: height 140ms ease, background 110ms ease, opacity 110ms ease;
   }
-  .pane-divider:is(:hover, :focus-visible, [data-dragging])::before {
-    background: var(--code-codex-grab-active, GrayText);
+  .pane-divider[data-window-no-drag]:is(:hover, :focus-visible, [data-dragging])::before {
+    background: var(--cle-signal);
+    height: 52px;
+    opacity: 1;
   }
-  .pane-divider:focus-visible { outline: none; }
 `;
 
 interface DividerWidths {
@@ -39,6 +62,7 @@ export function attachPaneDivider(
   divider: HTMLElement,
   widths: () => DividerWidths,
   apply: (width: number) => void,
+  commit: () => void = () => undefined,
 ): () => void {
   let drag: { id: number; x: number; width: number } | undefined;
   const sync = (): void => {
@@ -61,6 +85,7 @@ export function attachPaneDivider(
     if (!Object.hasOwn(targets, event.key)) return;
     event.preventDefault();
     set(targets[event.key]!);
+    commit();
   });
   divider.addEventListener('pointerdown', event => {
     if (event.button !== 0 || drag) return;
@@ -78,6 +103,7 @@ export function attachPaneDivider(
   divider.addEventListener('lostpointercapture', () => {
     drag = undefined;
     divider.removeAttribute('data-dragging');
+    commit();
   });
   return sync;
 }

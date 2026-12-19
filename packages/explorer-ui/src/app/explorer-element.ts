@@ -46,8 +46,15 @@ import { PreviewRequestsController } from "../features/workspace/preview-request
 import { PreviewWorkspaceController } from "../features/workspace/preview-workspace";
 import { pickLocalFile } from '../features/preview/local-file';
 import { LocalDiskTree } from '../features/workspace/local-disk-tree';
-import { conversationFileLink } from '../features/preview/conversation-file-link';
-import { attachPaneDivider, paneDividerStyles } from '../components/pane-divider';
+import { normalizeWindowsPath } from '../features/workspace/paseo-disk-address';
+import type { DiskEntry } from '../features/preview/local-disk';
+import { captureExternalDropCandidates, isExternalFileDrag } from '../features/file-operations/external-import';
+import type { DragSource } from '../contracts/explorer-model';
+import { conversationFileLink, paseoConversationFileLink, PASEO_FILE_LINK_SELECTOR } from '../features/preview/conversation-file-link';
+import { isPaseoDesktop, paseoDestination, paseoDestinationKey } from '../adapters/paseo-desktop';
+import { paseoTheme } from '../host/appearance/theme-probe';
+import { PaseoRouteTracker } from '../host/paseo-route';
+import { attachPaneDivider, paneDividerStyles, paseoPaneDividerStyles } from '../components/pane-divider';
 import { DEFAULT_FILE_PREVIEWER_IDS } from '../core/configuration/explorer';
 import { attachVerticalScrollbar, thinScrollbarStyles, watchScrollActivity } from '../components/scroll-activity';
 import { TreeInteractionController } from "../features/workspace/tree-interaction";
@@ -293,7 +300,7 @@ export class CodeCodexElement extends HTMLElement {
     #previewrequestsSettingsValue: PreviewRequestsController | undefined;
     get #previewrequestsSettings(): PreviewRequestsController { if (!this.#previewrequestsSettingsValue) {
         const owner = this;
-        this.#previewrequestsSettingsValue = new PreviewRequestsController({get session(){return owner.#workspaceSession;},get previewTabs() { return owner.#previewWorkspace.tabStore.items; },get enabledPreviewers() { return owner.#enabledPreviewers; },syncMainPreview: (...args) => owner.#previewWorkspace.syncMainPreview(...args),announce: (...args) => owner.#announce(...args),previewView: (...args) => owner.#previewWorkspace.previewView(...args),get connected() { return owner.#connected; },get dismissed() { return owner.#dismissed; },get previewSessionRevision() { return owner.#previewWorkspace.previewSessionRevision; },get mainPreview() { return owner.#mainPreview; },get mainPreviewSurface() { return owner.#mainPreviewSurface; },});
+        this.#previewrequestsSettingsValue = new PreviewRequestsController({get session(){return owner.#workspaceSession;},get previewTabs() { return owner.#previewWorkspace.tabStore.items; },get enabledPreviewers() { return owner.#enabledPreviewers; },syncMainPreview: (...args) => owner.#previewWorkspace.syncMainPreview(...args),announce: (...args) => owner.#announce(...args),previewView: (...args) => owner.#previewWorkspace.previewView(...args),get connected() { return owner.#connected; },get dismissed() { return owner.#dismissed; },get previewSessionRevision() { return owner.#previewWorkspace.previewSessionRevision; },get mainPreview() { return owner.#mainPreview; },get mainPreviewParent() { return owner.#editorParent(owner.#mainPreviewSurface); },});
     } return this.#previewrequestsSettingsValue; }
     #updatesSettingsValue: UpdatesController | undefined;
     get #updatesSettings(): UpdatesController { if (!this.#updatesSettingsValue) {
@@ -398,7 +405,10 @@ export class CodeCodexElement extends HTMLElement {
     #multiAccount: MultiAccountPlugin;
     #lanRemote: LanRemotePlugin;
 
-    readonly #tracker = new ActiveThreadTracker();
+    readonly #tracker = isPaseoDesktop() ? new PaseoRouteTracker() : new ActiveThreadTracker();
+    #paseoDiskMode = true;
+    #paseoDiskDestination: string | null | undefined;
+    #paseoDrawerSuppressed = false;
     readonly #changeTimers = new Map<string, ReturnType<typeof setTimeout>>();
     readonly #refreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
     readonly #pendingMarks = new Map<string, ChangeKind>();
@@ -474,6 +484,8 @@ export class CodeCodexElement extends HTMLElement {
     readonly #localFileInput: HTMLInputElement;
     readonly #diskTree: LocalDiskTree;
     #diskScrollbar: ReturnType<typeof attachVerticalScrollbar> | undefined;
+    #workspaceScrollbar: ReturnType<typeof attachVerticalScrollbar> | undefined;
+    #addressNavigation = 0;
     #localFilePickerOpen = false;
     readonly #statusCode: HTMLButtonElement;
     readonly #updatePopover: HTMLElement;
@@ -627,23 +639,24 @@ export class CodeCodexElement extends HTMLElement {
         this.#shadow = this.attachShadow({ mode: "open" });
         observePluginControls(this.#shadow);
         this.#shadow.innerHTML = `
-      <style>${styles}${SURFACE_OPACITY_TREE_CSS}${paneDividerStyles}${thinScrollbarStyles('.disk-tree')}</style>
+      <style>${styles}${SURFACE_OPACITY_TREE_CSS}${paneDividerStyles}${paseoPaneDividerStyles}${thinScrollbarStyles('.disk-tree')}</style>
       <div class="frame">
         <div class="activity-bus" aria-hidden="true"></div>
         <header class="masthead" data-root-visible="false">
           <button class="edit-mode-toggle" type="button" hidden disabled></button>
           <h2 class="project-name">File Explorer</h2>
           <div class="masthead-actions">
+            <button class="icon-button paseo-tree-action paseo-locate" type="button" title="Locate workspace folder" aria-label="Locate workspace folder">${paneIcons.open}</button>
             <button class="icon-button open-local-file" type="button" title="Open local file (Ctrl+O)" aria-label="Open local file" aria-keyshortcuts="Control+O">${paneIcons.open}</button>
             <input class="local-file-picker" type="file" hidden>
-            <button class="icon-button refresh" type="button" title="Refresh visible directories" aria-label="Refresh visible directories">${paneIcons.refresh}</button>
-            <button class="icon-button collapse" type="button" title="Collapse explorer" aria-label="Collapse explorer">${paneIcons.collapse}</button>
-            <button class="icon-button disable" type="button" title="Hide until a conversation is selected" aria-label="Hide Code-Codex until a conversation is selected">${paneIcons.close}</button>
+            <button class="icon-button paseo-tree-action refresh" type="button" title="Refresh visible directories" aria-label="Refresh visible directories">${paneIcons.refresh}</button>
+            <button class="icon-button paseo-tree-action collapse" type="button" title="Collapse explorer" aria-label="Collapse explorer">${paneIcons.collapse}</button>
+            <button class="icon-button paseo-tree-action disable" type="button" title="Hide until a conversation is selected" aria-label="Hide Code-Codex until a conversation is selected">${paneIcons.close}</button>
           </div>
         </header>
-        <nav class="disk-address"></nav>
+        <nav class="${isPaseoDesktop() ? 'breadcrumb-wrap' : 'disk-address'}"></nav>
         <div class="disk-tree"></div>
-        <div hidden inert>
+        <div class="workspace-tree-area" hidden inert>
           <div class="file-search-toolbar" hidden>
             <label class="file-search">
               <span class="sr-only">Filter loaded files</span>
@@ -667,8 +680,8 @@ export class CodeCodexElement extends HTMLElement {
             </div>
             <div class="preview-market-list">
               <div class="preview-market-categories" role="tablist" aria-label="Plugin categories">
+                <button class="preview-market-category" type="button" role="tab" aria-selected="false" aria-controls="cle-file-preview-section" data-preview-market-category="file-preview">Preview</button>
                 <button class="preview-market-category" type="button" role="tab" aria-selected="true" aria-controls="cle-appearance-section" data-preview-market-category="appearance">Appearance</button>
-                <button class="preview-market-category" type="button" role="tab" aria-selected="false" aria-controls="cle-file-preview-section" data-preview-market-category="file-preview">File Preview</button>
                 <button class="preview-market-category" type="button" role="tab" aria-selected="false" aria-controls="cle-developer-tools-section" data-preview-market-category="developer-tools">Tools</button>
               </div>
               <section class="preview-market-section" id="cle-appearance-section" role="tabpanel" data-preview-market-section="appearance">
@@ -743,9 +756,10 @@ export class CodeCodexElement extends HTMLElement {
         this.#editModeButton = this.#required<HTMLButtonElement>(".edit-mode-toggle");
         this.#openLocalFileButton = this.#required<HTMLButtonElement>('.open-local-file');
         this.#localFileInput = this.#required<HTMLInputElement>('.local-file-picker');
-        this.#diskTree = new LocalDiskTree(this.#required<HTMLElement>('.disk-tree'), this.#required<HTMLElement>('.disk-address'), entry => {
+        this.#diskTree = new LocalDiskTree(this.#required<HTMLElement>('.disk-tree'), this.#required<HTMLElement>('.breadcrumb-wrap, .disk-address'), entry => {
             this.#previewWorkspace.openLocalFile({ name: entry.name, diskPath: entry.path });
-        }, message => this.#showActionNotice(message, 'error'));
+        }, message => this.#showActionNotice(message, 'error'), isPaseoDesktop(),
+        isPaseoDesktop() ? (folder, file) => void this.#navigateAddress(folder, file) : undefined);
         watchScrollActivity(this.#shadow, '.disk-tree');
         this.#statusCode = this.#required<HTMLButtonElement>(".status-code");
         this.#versionFeedback = new VersionFeedback(this.#statusCode, () => this.#renderStatus());
@@ -921,17 +935,110 @@ export class CodeCodexElement extends HTMLElement {
         this.#fileFilterInput = this.#required<HTMLInputElement>(".file-filter");
         this.#fileFilterEmpty = this.#required<HTMLElement>(".file-filter-empty");
         this.#resizeHandle = this.#required<HTMLElement>(".resize-handle");
+        const paseo = isPaseoDesktop();
+        if (paseo) this.#resizeHandle.setAttribute("data-window-no-drag", "");
+        const minimum = paseo ? 200 : MIN_WIDTH;
+        const maximum = paseo ? 420 : MAX_WIDTH;
         attachPaneDivider(this.#resizeHandle, () => ({
-            current: this.#effectiveWidth(), minimum: Math.min(MIN_WIDTH, this.#effectiveWidth()),
-            maximum: Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, Math.floor(window.innerWidth * .42))), initial: 260,
+            current: this.getBoundingClientRect().width || this.#effectiveWidth(), minimum,
+            maximum: Math.max(minimum, Math.min(maximum, paseo
+                ? parseFloat(this.parentElement?.style.getPropertyValue("--code-paseo-tree-limit") || "") || maximum
+                : Math.floor(window.innerWidth * .42))),
+            initial: paseo ? 256 : 260,
         }), width => {
             this.#settings = { ...this.#settings, width };
             this.#applySettings();
-            this.#persistSettings();
-        })();
+        }, () => this.#persistSettings())();
         this.#contextMenu = this.#required<HTMLElement>(".context-menu");
         this.#actionNotice = this.#required<HTMLElement>(".action-notice");
         this.#marqueeElement = this.#required<HTMLElement>(".tree-marquee");
+        if (paseo) this.#bindPaseoTreeControls();
+    }
+    #bindPaseoTreeControls(): void {
+        this.#resizeHandle.addEventListener("pointerdown", event => { if (event.button === 0) this.setAttribute("data-resizing", ""); });
+        this.#resizeHandle.addEventListener("lostpointercapture", () => this.removeAttribute("data-resizing"));
+        this.#treeWindow.addEventListener("pointerover", event => {
+            const row = (event.target as Element).closest(".tree-row");
+            const depth = row?.getAttribute("aria-level");
+            for (const item of this.#treeWindow.querySelectorAll(".tree-row")) {
+                item.toggleAttribute("data-guide-highlight", !!depth && item.getAttribute("aria-level") === depth);
+            }
+        });
+        this.#treeWindow.addEventListener("pointerleave", () => {
+            for (const row of this.#treeWindow.querySelectorAll("[data-guide-highlight]")) row.removeAttribute("data-guide-highlight");
+        });
+        this.#previewMarketPopover.setAttribute("popover", "manual");
+        this.#previewMarketPopover.setAttribute("data-window-no-drag", "");
+        const locate = this.#required<HTMLButtonElement>(".paseo-locate");
+        locate.onclick = () => {
+            this.#paseoDiskMode = true;
+            this.#syncPaseoTree(true);
+        };
+        this.#disableButton.title = "Close explorer";
+        this.#disableButton.setAttribute("aria-label", "Close explorer");
+        this.#bindPaseoDiskDrop();
+    }
+    #bindPaseoDiskDrop(): void {
+        const disk = this.#required<HTMLElement>(".disk-tree");
+        const workspacePath = (path: string | undefined): string | undefined => {
+            const root = this.#workspaceSession.context?.rootPath.replaceAll("\\", "/").replace(/\/+$/, "");
+            const target = path?.replaceAll("\\", "/").replace(/\/+$/, "");
+            if (!root || !target) return;
+            if (target.toLowerCase() === root.toLowerCase()) return "";
+            if (target.toLowerCase().startsWith(root.toLowerCase() + "/")) return target.slice(root.length + 1);
+        };
+        let source: DragSource | undefined;
+        let sourceContext: string | undefined;
+        let marked: HTMLElement | undefined;
+        const clear = () => { marked?.removeAttribute("data-drop-target"); marked = undefined; };
+        disk.addEventListener("dragstart", event => {
+            const row = (event.target as Element | null)?.closest<HTMLElement>("[data-disk-entry]");
+            const path = workspacePath(row?.dataset.diskEntry);
+            if (!row || !path || !event.dataTransfer || !this.#externalDrop.canAcceptExternalDrop()) {
+                event.preventDefault();
+                return;
+            }
+            const parts = path.split("/");
+            source = { path, name: parts.pop()!, parentPath: parts.join("/"), kind: row.matches("summary") ? "directory" : "file" };
+            sourceContext = this.#workspaceSession.context?.threadId;
+            event.dataTransfer.effectAllowed = "move";
+            event.dataTransfer.setData("text/plain", path);
+        });
+        disk.addEventListener("dragend", () => { source = undefined; sourceContext = undefined; clear(); });
+        disk.addEventListener("dragleave", event => {
+            if (marked && !(event.relatedTarget instanceof Node && marked.contains(event.relatedTarget))) clear();
+        });
+        const destination = (event: DragEvent) => {
+            const target = event.target instanceof Element ? event.target : undefined;
+            const row = target?.closest<HTMLElement>("[data-disk-entry]");
+            if (row?.matches(".disk-file")) return;
+            const directory = row ?? target?.closest<HTMLElement>("[data-disk-folder]");
+            const path = workspacePath(directory?.dataset.diskEntry ?? directory?.dataset.diskFolder);
+            if (!directory || path === undefined || !this.#externalDrop.canAcceptExternalDrop()) return;
+            if (source ? sourceContext !== this.#workspaceSession.context?.threadId || !this.#externalDrop.canDrop(source, path)
+                : !isExternalFileDrag(event.dataTransfer)) return;
+            return { directory, path };
+        };
+        disk.addEventListener("dragover", event => {
+            clear();
+            const target = destination(event);
+            if (!target || !event.dataTransfer) return;
+            event.preventDefault();
+            event.stopPropagation();
+            event.dataTransfer.dropEffect = source ? "move" : "copy";
+            marked = target.directory;
+            marked?.setAttribute("data-drop-target", "");
+        });
+        disk.addEventListener("drop", event => {
+            clear();
+            const target = destination(event);
+            if (!target) return;
+            event.preventDefault();
+            event.stopPropagation();
+            const change = source ? this.#externalDrop.moveEntryByDrop(source, target.path)
+                : this.#externalDrop.importExternalDrop(captureExternalDropCandidates(event.dataTransfer), target.path);
+            void change.then(() => this.#diskTree.refresh());
+        });
     }
     connectedCallback(): void {
         this.dispatchEvent(new CustomEvent('code-codex:owned-root-connected',{bubbles:true,composed:true}));
@@ -939,6 +1046,11 @@ export class CodeCodexElement extends HTMLElement {
             return;
         this.#connected = true;
         this.#diskScrollbar = attachVerticalScrollbar(this.#required<HTMLElement>('.disk-tree'), 'explorer');
+        if (isPaseoDesktop()) {
+            this.#workspaceScrollbar = attachVerticalScrollbar(this.#treeShell, 'explorer');
+            this.#syncPaseoScrollbars();
+            this.ownerDocument.addEventListener('keydown', this.#onAddressKey, true);
+        }
         this.ownerDocument.addEventListener('keydown', this.#onOpenLocalFileKey, true);
         this.ownerDocument.addEventListener('click', this.#onConversationFileLink, true);
         this.ownerDocument.addEventListener('dblclick', this.#onConversationFileLink, true);
@@ -1249,6 +1361,10 @@ export class CodeCodexElement extends HTMLElement {
     #disposeDisconnected(): void {
         this.#diskScrollbar?.dispose();
         this.#diskScrollbar = undefined;
+        this.#workspaceScrollbar?.dispose();
+        this.#workspaceScrollbar = undefined;
+        this.#diskTree.editableAddress?.cancel();
+        this.ownerDocument.removeEventListener('keydown', this.#onAddressKey, true);
         this.ownerDocument.removeEventListener('keydown', this.#onOpenLocalFileKey, true);
         this.ownerDocument.removeEventListener('click', this.#onConversationFileLink, true);
         this.ownerDocument.removeEventListener('dblclick', this.#onConversationFileLink, true);
@@ -1374,7 +1490,8 @@ export class CodeCodexElement extends HTMLElement {
             return;
         void this.#refreshLoadedDirectories();
     }
-    collapse(collapsed = true): void {
+    collapse(collapsed = true, focus = true): void {
+        this.#paseoDrawerSuppressed = false;
         if (this.#settings.collapsed !== collapsed)
             runtimeEvent("renderer", "file tree", collapsed ? "collapsed" : "expanded");
         this.#settings = { ...this.#settings, collapsed };
@@ -1386,9 +1503,113 @@ export class CodeCodexElement extends HTMLElement {
         this.#applySettings();
         this.#persistSettings();
         this.#announce(collapsed ? "Explorer collapsed" : "Explorer opened");
-        if (!collapsed) {
+        if (!collapsed && focus) {
             this.#treeinteractionSettings.renderVisible();
-            requestAnimationFrame(() => this.#diskTree.focus());
+            requestAnimationFrame(() => {
+                if (isPaseoDesktop() && this.getAttribute("data-paseo-disk") === "false") this.#treeShell.focus();
+                else this.#diskTree.focus();
+            });
+        }
+    }
+    setPaseoDrawerSuppressed(suppressed: boolean): void {
+        if (this.#paseoDrawerSuppressed === suppressed) return;
+        this.#paseoDrawerSuppressed = suppressed;
+        this.#applySettings();
+    }
+    get paseoDiskMode(): boolean {
+        return this.dataset.paseoDisk === "true";
+    }
+    togglePaseoDiskMode(): void {
+        this.#paseoDiskMode = !this.#paseoDiskMode;
+        this.#syncPaseoTree(this.#paseoDiskMode);
+    }
+    #syncPaseoTree(locate = false): void {
+        if (!isPaseoDesktop()) return;
+        const context = this.#workspaceSession.context;
+        const disk = this.#paseoDiskMode || !context;
+        if (this.dataset.paseoDisk !== String(disk)) this.dataset.paseoDisk = String(disk);
+        const area = this.#required<HTMLElement>(".workspace-tree-area");
+        area.hidden = disk;
+        area.inert = disk;
+        this.#syncPaseoScrollbars();
+        const destination = context ? `${context.threadId}\n${context.rootPath}` : null;
+        if (disk) {
+            this.#diskTree.root.open = true;
+            if (locate || context || this.#state === "no-project" || this.#state === "error") {
+                if (locate || destination !== this.#paseoDiskDestination) {
+                    this.#paseoDiskDestination = destination;
+                    void this.#diskTree.revealFolder(context?.rootPath);
+                }
+            }
+        } else if (destination !== this.#paseoDiskDestination || this.#diskTree.root.open) {
+            this.#diskTree.root.open = false;
+            this.#paseoDiskDestination = destination;
+            this.#diskTree.editableAddress?.setPath(context.rootPath);
+        }
+        const name = !disk && context ? context.projectName : parameterLanguage() === "zh" ? "资源管理器" : "File Explorer";
+        if (this.#projectName.textContent !== name) this.#projectName.textContent = name;
+    }
+    #syncPaseoScrollbars(): void {
+        const hidden = this.#settings.collapsed || this.#paseoDrawerSuppressed;
+        this.#diskScrollbar?.pause(hidden || !this.paseoDiskMode);
+        this.#workspaceScrollbar?.pause(hidden || this.paseoDiskMode);
+    }
+    async #navigateAddress(folder: string, file?: DiskEntry): Promise<void> {
+        const request = ++this.#addressNavigation;
+        const context = this.#workspaceSession.context;
+        const root = context && normalizeWindowsPath(context.rootPath);
+        const rootPrefix = root ? root.replace(/\\$/, '') + '\\' : '';
+        if (!file && !this.paseoDiskMode && root &&
+            (folder.toLowerCase() === root.toLowerCase() || folder.toLowerCase().startsWith(rootPrefix.toLowerCase()))) {
+            const tree = this.#treeinteractionSettings;
+            const relative = folder.slice(rootPrefix.length).replaceAll('\\', '/');
+            let path = '';
+            tree.clearFileFilter(false);
+            for (const part of relative.split('/').filter(Boolean)) {
+                path = path ? path + '/' + part : part;
+                tree.model.setExpanded(path, true);
+                await this.#directoryjobsSettings.loadDirectory(path, false, true);
+                if (request !== this.#addressNavigation || context !== this.#workspaceSession.context || this.paseoDiskMode) return;
+            }
+            tree.renderTree();
+            const index = tree.rows.findIndex(row => row.path.toLowerCase() === relative.toLowerCase());
+            if (relative && index >= 0) tree.focusIndex(index, false);
+            else this.#treeShell.scrollTop = 0;
+            this.#diskTree.editableAddress?.setPath(folder);
+            return;
+        }
+        this.#paseoDiskMode = true;
+        this.#paseoDiskDestination = context ? `${context.threadId}\n${context.rootPath}` : null;
+        this.#syncPaseoTree();
+        await this.#diskTree.revealFolder(folder);
+        if (request !== this.#addressNavigation || context !== this.#workspaceSession.context) return;
+        this.#diskTree.editableAddress?.setPath(folder);
+        if (file) this.#previewWorkspace.openLocalFile({ name: file.name, diskPath: file.path });
+    }
+    #onAddressKey = (event: KeyboardEvent): void => {
+        if (event.defaultPrevented || event.isComposing || event.repeat || event.shiftKey || event.metaKey ||
+            !this.#homeViewActive || this.#dismissed) return;
+        const key = event.key.toLowerCase();
+        if (!(key === 'd' && event.altKey && !event.ctrlKey) && !(key === 'l' && event.ctrlKey && !event.altKey)) return;
+        const target = event.composedPath()[0];
+        if (target instanceof HTMLElement && (target.isContentEditable || target.matches('input, textarea, select')) &&
+            target !== this.#fileFilterInput) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (this.#settings.collapsed || this.#paseoDrawerSuppressed) this.collapse(false, false);
+        this.#diskTree.editableAddress?.edit();
+    };
+    paseoGitHistoryState(): { available: boolean; expanded: boolean } {
+        const panel = this.#githistorySettings.gitHistoryPanel;
+        return { available: !panel.hidden, expanded: !panel.hidden && panel.dataset.collapsed === "false" };
+    }
+    togglePaseoGitHistory(): void {
+        if (this.paseoGitHistoryState().available) this.#githistorySettings.toggleGitHistoryDrawer();
+    }
+    markPaseoConversationLinks(surface: HTMLElement): void {
+        const transcript = surface.querySelector('[data-testid="agent-chat-scroll"]') ?? surface;
+        for (const link of transcript.querySelectorAll(PASEO_FILE_LINK_SELECTOR)) {
+            link.toggleAttribute("data-code-paseo-file-reference", !!paseoConversationFileLink(link, surface, this.#workspaceSession.context?.rootPath));
         }
     }
     openCompatibilityPreview(index: number, path: string): void {
@@ -1459,7 +1680,7 @@ export class CodeCodexElement extends HTMLElement {
 
     openPreviewMarket(allowFirstLook = true): void {
         if (!this.#previewMarketOpen)
-            this.#togglePreviewMarket("appearance", allowFirstLook);
+            this.#togglePreviewMarket(isPaseoDesktop() ? "file-preview" : "appearance", allowFirstLook);
         else
             this.#previewMarketCloseButton.focus();
     }
@@ -1640,6 +1861,10 @@ export class CodeCodexElement extends HTMLElement {
             this.#rememberInlineMount();
         }
         this.#applyResponsivePlacement();
+        if (isPaseoDesktop()) {
+            this.#applyPaseoTreeWidth();
+            this.#applyTheme();
+        }
     }
     reconcileMainPreview(surface: HTMLElement | null): void {
         if (!this.#homeViewActive)
@@ -1659,7 +1884,7 @@ export class CodeCodexElement extends HTMLElement {
             this.#mainPreview?.reparent(document.body);
         if (nextSurface && this.#workspaceSession.context && !this.#previewWorkspace.tabStore.items.length && this.#previeweditingSettings.restoreDetachedDraft(this.#workspaceSession.context))
             return;
-        if (nextSurface && this.#previewWorkspace.tabStore.items.length) {
+        if (nextSurface && (isPaseoDesktop() || this.#previewWorkspace.tabStore.items.length)) {
             this.#ensureMainPreview();
             this.#previewWorkspace.syncMainPreview();
         }
@@ -1741,7 +1966,8 @@ export class CodeCodexElement extends HTMLElement {
         void this.#start(bridge, this.#workspaceSession.generation, bootstrap.manualWorkspace === true);
     }
     async #start(bridge: WorkspaceBridge, generation: number, manualWorkspace: boolean): Promise<void> {
-        await this.#syncPersistedAppearance(bridge, true);
+        this.#githistorySettings.restoreGitHistory();
+        if (!isPaseoDesktop()) await this.#syncPersistedAppearance(bridge, true);
         if (!this.#canUseBridge(bridge, generation))
             return;
         await this.#loadNativeSettings(bridge, generation);
@@ -1752,7 +1978,7 @@ export class CodeCodexElement extends HTMLElement {
             return;
         }
         this.#tracker.start((threadId, homeView) => {
-            const workspaceActive = homeView && !isNativeDotView();
+            const workspaceActive = homeView && (isPaseoDesktop() || !isNativeDotView());
             this.setHomeViewActive(workspaceActive);
             if (workspaceActive)
                 void this.#switchThread(threadId);
@@ -1889,7 +2115,11 @@ export class CodeCodexElement extends HTMLElement {
                 }
             });
             this.#gitHistoryOpenButton.addEventListener("click", () => this.#githistorySettings.toggleGitHistory());
-            this.#gitHistoryCloseButton.addEventListener("click", () => this.#githistorySettings.closeGitHistory(true));
+            this.#gitHistoryCloseButton.addEventListener("click", () => {
+                if (isPaseoDesktop()) this.#githistorySettings.toggleGitHistoryDrawer();
+                else this.#githistorySettings.closeGitHistory(true);
+            });
+            this.#required<HTMLButtonElement>(".git-history-toggle").addEventListener("click", () => this.#githistorySettings.toggleGitHistoryDrawer());
             this.#gitHistoryRefreshButton.addEventListener("click", () => void this.#githistorySettings.loadGitHistory(true));
             this.#gitHistoryResizeHandle.addEventListener("pointerdown", (event) => this.#githistorySettings.beginGitHistoryResize(event));
             this.#gitHistoryResizeHandle.addEventListener("pointermove", (event) => this.#githistorySettings.updateGitHistoryResize(event));
@@ -2186,7 +2416,10 @@ export class CodeCodexElement extends HTMLElement {
             for (const previewer of PREVIEWER_DEFINITIONS) {
                 this.#previewerButtons.get(previewer.id)?.addEventListener("click", () => this.#togglePreviewer(previewer));
             }
-            this.#disableButton.addEventListener("click", () => void this.disable());
+            this.#disableButton.addEventListener("click", () => {
+                if (isPaseoDesktop()) this.collapse(true);
+                else void this.disable();
+            });
             this.#fileFilterInput.addEventListener("input", () => this.#treeinteractionSettings.applyFileFilter(this.#fileFilterInput.value));
             this.#fileFilterInput.addEventListener("keydown", (event) => this.#treeinteractionSettings.onFileFilterKeyDown(event));
             this.#refreshButton.addEventListener("click", () => { this.refresh(); void this.#diskTree.refresh(); });
@@ -2250,6 +2483,12 @@ export class CodeCodexElement extends HTMLElement {
         }
     }
     #applyTheme(): void {
+        if (isPaseoDesktop()) {
+            const theme = paseoTheme();
+            if (this.dataset.theme !== theme) this.dataset.theme = theme;
+            this.#mirrorThemeToMainPreview();
+            return;
+        }
         const sources = [document.documentElement, document.body].filter(Boolean) as HTMLElement[];
         const explicit = sources.map((source) => source.dataset.theme).find((theme) => theme === "dark" || theme === "light");
         const classDark = sources.some((source) => source.classList.contains("electron-dark") || /(^|\s)dark(\s|$)/i.test(source.className));
@@ -2268,12 +2507,14 @@ export class CodeCodexElement extends HTMLElement {
         if (!preview)
             return;
         const theme = this.dataset.theme;
-        if (theme === "dark" || theme === "light")
-            preview.dataset.theme = theme;
+        if (theme === "dark" || theme === "light") {
+            if (preview.dataset.theme !== theme) preview.dataset.theme = theme;
+        }
         else
             delete preview.dataset.theme;
     }
     #onWindowResize = (): void => {
+        if (isPaseoDesktop() && this.#previewMarketOpen) this.#positionPaseoMarket();
         this.#whiteCat.position();
         if (this.#shadow.querySelector(".custom-background-panel:popover-open"))
             return;
@@ -2484,10 +2725,11 @@ export class CodeCodexElement extends HTMLElement {
             this.#milkywaySettings.closeMilkyWaySettings(true);
             return;
         }
-        if (this.#githistorySettings.gitHistoryOpen) {
+        if (isPaseoDesktop() ? this.paseoGitHistoryState().expanded : this.#githistorySettings.gitHistoryOpen) {
             event.preventDefault();
             event.stopPropagation();
-            this.#githistorySettings.closeGitHistory(true);
+            if (isPaseoDesktop()) this.#githistorySettings.toggleGitHistoryDrawer();
+            else this.#githistorySettings.closeGitHistory(true);
             return;
         }
         if (this.#updatesSettings.updateDialogOpen) {
@@ -2517,6 +2759,7 @@ export class CodeCodexElement extends HTMLElement {
         this.#externalDrop.clearDragState();
     };
     #applyResponsivePlacement(): void {
+        if (isPaseoDesktop()) return;
         if (!this.#homeViewActive)
             return;
         const inlineHidden = this.#inlineParent ? this.#isHidden(this.#inlineParent) : false;
@@ -2617,9 +2860,12 @@ export class CodeCodexElement extends HTMLElement {
                     await this.#stopWatch(bridge);
                     if (generation !== this.#workspaceSession.generation) return;
                 }
-                const rawContext = await this.#requestBootstrap<unknown>(
-                    bridge, generation, "explorer.context", ownedTree ? { threadId, reuseWorkspace: true } : { threadId },
-                );
+                const route = isPaseoDesktop() ? paseoDestination(threadId) : null;
+                const rawContext = await this.#requestBootstrap<unknown>(bridge, generation, "explorer.context", {
+                    threadId,
+                    ...(route && { paseo: route }),
+                    ...(ownedTree && { reuseWorkspace: true }),
+                });
                 if (generation !== this.#workspaceSession.generation)
                     return;
                 const context = normalizeContext(rawContext, threadId);
@@ -2629,6 +2875,7 @@ export class CodeCodexElement extends HTMLElement {
                     return;
                 }
                 this.#workspaceSession.context = context;
+                this.#syncPaseoTree();
                 this.#watching = context.watching === true;
                 if (retainWhileResolving && this.#watching && context.workspaceRevision === ownedTree.revision) {
                     diagnostic.event('workspace reuse', 'applied', { watcherRetained: true, generation });
@@ -2785,6 +3032,13 @@ export class CodeCodexElement extends HTMLElement {
         }
         if (method === "explorer.context.changed") {
             const object = asRecord(params);
+            if (isPaseoDesktop()) {
+                const route = paseoDestination();
+                if (route && (object?.threadId === paseoDestinationKey(route) || object?.threadId === undefined)) {
+                    void this.#switchThread(paseoDestinationKey(route), true);
+                }
+                return;
+            }
             const threadId = typeof object?.threadId === "string" ? object.threadId : null;
             if (threadId) {
                 window.dispatchEvent(new CustomEvent("code-codex:thread-change", {
@@ -2915,6 +3169,7 @@ export class CodeCodexElement extends HTMLElement {
             this.#fileFilterEmpty.hidden = true;
         if (!showTree)
             this.#renderStatePanel();
+        this.#syncPaseoTree();
         this.#renderStatus();
         this.#updatesSettings.confirmRunningVersion(this.isConnected && !this.hasAttribute('data-home-view-hidden'));
     }
@@ -2942,6 +3197,7 @@ export class CodeCodexElement extends HTMLElement {
                 }
                 else if (this.#workspaceSession.threadId)
                     void this.#switchThread(this.#workspaceSession.threadId, true);
+                else if (isPaseoDesktop()) this.reconnectNative(this.#nativeReconnectMarker ?? getBootstrapConfig(), true);
             });
             this.#statePanel.append(action);
         }
@@ -2959,6 +3215,7 @@ export class CodeCodexElement extends HTMLElement {
             return { title: "Version not supported", copy: this.#stateDetail || "Code-Codex stopped safely because this Codex version has not been verified.", action: "Close explorer" };
         const code = this.#stateDetail;
         if (code === "NO_BRIDGE") {
+            if (isPaseoDesktop()) return { title: "Paseo IDE bridge unavailable", copy: "Connect the local workspace bridge or browse local drives.", action: "Retry" };
             return { title: "Explorer is not connected", copy: "Restart Codex using the Code-Codex launcher to enable the local bridge." };
         }
         if (code === "ACCESS_DENIED")
@@ -3004,20 +3261,24 @@ export class CodeCodexElement extends HTMLElement {
         const surface = this.#mainPreviewSurface;
         if (!this.#homeViewActive || !surface?.isConnected || this.#dismissed)
             return undefined;
-        const qualifiedSurfaces = activePageElements(document, MAIN_SURFACE_SELECTOR);
-        if (qualifiedSurfaces.length !== 1 || qualifiedSurfaces[0] !== surface)
-            return undefined;
+        if (!isPaseoDesktop()) {
+            const qualifiedSurfaces = activePageElements(document, MAIN_SURFACE_SELECTOR);
+            if (qualifiedSurfaces.length !== 1 || qualifiedSurfaces[0] !== surface) return undefined;
+        }
         const parent = this.#editorParent(surface) ?? surface;
         if (this.#mainPreview) {
-            this.#mainPreview.reparent(parent);
+            this.#mainPreview.toggleAttribute("data-paseo-drawer", isPaseoDesktop() && parent === document.body);
+            this.#mainPreview.reparent(parent, this.#editorInsertionPoint(parent, surface));
             this.#mainPreview.setSuspended(false);
             return this.#mainPreview;
         }
         this.#detachMainPreview(false);
         registerMainPreviewElement();
         const preview = document.createElement(MAIN_PREVIEW_TAG) as CodeCodexMainPreviewElement;
+        if (isPaseoDesktop()) preview.hidden = this.#previewWorkspace.tabStore.items.length === 0;
         preview.dataset.codeCodexOwned = "true";
         preview.setAttribute('data-editor-column', '');
+        preview.toggleAttribute("data-paseo-drawer", isPaseoDesktop() && parent === document.body);
         this.#mirrorThemeToMainPreview(preview);
         preview.addEventListener("cle-main-preview-activate", this.#onMainPreviewActivate as EventListener);
         preview.addEventListener("cle-main-preview-close", this.#onMainPreviewClose as EventListener);
@@ -3025,13 +3286,19 @@ export class CodeCodexElement extends HTMLElement {
         preview.addEventListener("cle-main-preview-save", this.#onMainPreviewSave as EventListener);
         preview.addEventListener("cle-main-preview-reload", this.#onMainPreviewReload as EventListener);
         preview.addEventListener('cle-main-preview-toggle-edit', () => this.#previeweditingSettings.toggleEditing());
-        parent.prepend(preview);
+        parent.insertBefore(preview, this.#editorInsertionPoint(parent, surface));
         this.#mainPreview = preview;
         return preview;
     }
     #editorParent(surface: HTMLElement | undefined): HTMLElement | undefined {
+        if (isPaseoDesktop() && surface) {
+            return surface.parentElement?.hasAttribute("data-code-paseo-row") ? surface.parentElement : document.body;
+        }
         const layout = surface?.querySelector<HTMLElement>('[data-app-shell-workspace-layout]');
         return layout?.parentElement ?? surface;
+    }
+    #editorInsertionPoint(parent: HTMLElement, surface: HTMLElement): Node | null {
+        return isPaseoDesktop() && surface.parentElement === parent ? surface : parent.firstChild;
     }
     #detachMainPreview(forgetSurface = true): void {
         const preview = this.#mainPreview;
@@ -3096,11 +3363,22 @@ export class CodeCodexElement extends HTMLElement {
         if (detail?.path !== this.#previeweditingSettings.drafts.path || typeof detail.text !== "string")
             return;
         this.#previeweditingSettings.updateDraft(detail.text);
+        if (isPaseoDesktop() && typeof detail.path === "string") {
+            this.#mainPreview?.acceptPaseoDraft(detail.path, detail.text, this.#previeweditingSettings.isEditDirty());
+        }
     };
     #onMainPreviewSave = (event: CustomEvent<unknown>): void => {
         if (event.target !== this.#mainPreview)
             return;
         const detail = asRecord(event.detail);
+        if (isPaseoDesktop() && detail?.path === this.#activePreviewPath && detail.path !== this.#previeweditingSettings.drafts.path) {
+            const tab = this.#previewWorkspace.previewTabs.find(candidate => candidate.path === detail.path);
+            if (tab && detail.copy === true) {
+                void this.#previeweditingSettings.saveCopy(tab);
+                return;
+            }
+            if (tab) this.#previeweditingSettings.startEditing(tab);
+        }
         if (detail?.path !== this.#previeweditingSettings.drafts.path) return;
         if (detail?.copy === true) void this.#previeweditingSettings.saveCopy();
         else void this.#previeweditingSettings.saveEditing(false);
@@ -3112,6 +3390,19 @@ export class CodeCodexElement extends HTMLElement {
         this.#openLocalFileButton.setAttribute('aria-label', label);
         this.#projectName.textContent = parameterLanguage() === 'zh' ? '资源管理器' : 'File Explorer';
         this.#diskTree.localize();
+        if (isPaseoDesktop()) {
+            const locate = this.#required<HTMLButtonElement>(".paseo-locate");
+            const expand = parameterLanguage() === 'zh' ? '展开文件树' : 'Expand file tree';
+            this.#collapsedTab.title = `${expand} (Ctrl+B)`;
+            this.#collapsedTab.setAttribute("aria-label", expand);
+            this.#collapsedTab.setAttribute("aria-keyshortcuts", "Control+B");
+            this.#collapsedTab.setAttribute("data-window-no-drag", "");
+            locate.title = parameterLanguage() === 'zh' ? '定位工作区文件夹' : 'Locate workspace folder';
+            locate.setAttribute("aria-label", locate.title);
+            this.#disableButton.title = parameterLanguage() === 'zh' ? '关闭资源管理器' : 'Close explorer';
+            this.#disableButton.setAttribute("aria-label", this.#disableButton.title);
+        }
+        this.#syncPaseoTree();
     }
 
     #onOpenLocalFileKey = (event: KeyboardEvent): void => {
@@ -3126,11 +3417,29 @@ export class CodeCodexElement extends HTMLElement {
     #onConversationFileLink = (event: MouseEvent | KeyboardEvent): void => {
         const surface = this.#mainPreviewSurface;
         if (!event.isTrusted || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
-            !this.#homeViewActive || this.#dismissed || !surface?.isConnected || !window.__codeCodexLocalDiskV1 ||
+            !this.#homeViewActive || this.#dismissed || !surface?.isConnected ||
             !(event.target instanceof Element)) return;
         const keyboard = event instanceof KeyboardEvent;
         if (keyboard ? !['Enter', ' '].includes(event.key) || event.isComposing :
             event.button !== 0 || (event.detail > 0 && this.ownerDocument.getSelection()?.isCollapsed === false)) return;
+        if (isPaseoDesktop()) {
+            const link = paseoConversationFileLink(event.target, surface, this.#workspaceSession.context?.rootPath);
+            if (!link) return;
+            const workspaceFile = link.relativePath && this.#workspaceSession.context && this.#workspaceSession.bridge?.available &&
+                (this.#state === "ready" || this.#state === "empty");
+            const context = this.#workspaceSession.context;
+            const diskFile = link.diskPath && window.__codeCodexLocalDiskV1 && (!context || context.local === true);
+            if (!workspaceFile && !diskFile) return;
+            event.preventDefault();
+            event.stopPropagation();
+            if (event.type === "dblclick" || (keyboard && (event.repeat ||
+                event.type !== (event.key === "Enter" ? "keydown" : "keyup")))) return;
+            const line = link.line ?? 1;
+            if (workspaceFile) this.#previewWorkspace.openPreviewPath(link.relativePath!, link.name, line);
+            else this.#previewWorkspace.openLocalFile({ diskPath: link.diskPath!, name: link.name }, line);
+            return;
+        }
+        if (!window.__codeCodexLocalDiskV1) return;
         const link = conversationFileLink(event.target, surface, this.#workspaceSession.context?.rootPath);
         if (!link) return;
         event.preventDefault();
@@ -3160,7 +3469,7 @@ export class CodeCodexElement extends HTMLElement {
             this.#previeweditingSettings.reloadEditedFile();
     };
     #clampWidth(width: number): number {
-        return Math.round(Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, width)));
+        return Math.round(Math.max(isPaseoDesktop() ? 200 : MIN_WIDTH, Math.min(isPaseoDesktop() ? 420 : MAX_WIDTH, width)));
     }
     #effectiveWidth(): number {
         const viewportLimit = Math.max(1, Math.floor(window.innerWidth * 0.84));
@@ -3404,6 +3713,10 @@ export class CodeCodexElement extends HTMLElement {
         this.#updatesSettings.closeUpdateDialog(false);
         this.#previewMarketOpen = true;
         this.#previewMarketPopover.hidden = false;
+        if (isPaseoDesktop()) {
+            this.#positionPaseoMarket();
+            this.#previewMarketPopover.showPopover?.();
+        }
         if (allowFirstLook)
             this.#marketFirstLook.open();
         this.#backgroundPackageMarket?.refresh();
@@ -3415,6 +3728,10 @@ export class CodeCodexElement extends HTMLElement {
             if (this.#previewMarketOpen)
                 this.#previewMarketCloseButton.focus();
         });
+    }
+    #positionPaseoMarket(): void {
+        const left = Math.min(this.getBoundingClientRect().left + 8, window.innerWidth - 360);
+        this.#previewMarketPopover.style.insetInlineStart = `${Math.max(12, left)}px`;
     }
     #openPinnedPlugin(id:string):void {
         const card=[...this.#shadow.querySelectorAll<HTMLElement>('.preview-extension')].find(c=>c.querySelector<HTMLElement>('[data-plugin-icon]')?.dataset.pluginIcon===id);
@@ -3510,10 +3827,13 @@ export class CodeCodexElement extends HTMLElement {
             return;
         this.#marketFirstLook.close();
         this.#previewMarketOpen = false;
+        if (this.#previewMarketPopover.matches(":popover-open")) this.#previewMarketPopover.hidePopover();
         this.#previewMarketPopover.hidden = true;
         this.#previewMarketButton.setAttribute("aria-expanded", "false");
-        if (restoreFocus && this.isConnected)
-            this.#diskTree.focus();
+        if (restoreFocus && this.isConnected) {
+            if (isPaseoDesktop()) document.querySelector<HTMLButtonElement>('[data-paseo-ide-controls] [aria-haspopup="menu"]')?.focus();
+            else this.#diskTree.focus();
+        }
     }
     #togglePreviewer(previewer: PreviewerDefinition): void {
         const wasEnabled = this.#enabledPreviewers.has(previewer.id);
@@ -3809,11 +4129,26 @@ export class CodeCodexElement extends HTMLElement {
     }
     #applySettings(): void {
         this.#settings = { ...this.#settings, width: this.#clampWidth(this.#settings.width) };
-        this.style.setProperty("--cle-width", `${this.#effectiveWidth()}px`);
+        const width = `${this.#effectiveWidth()}px`;
+        this.style.setProperty("--cle-width", width);
+        if (isPaseoDesktop()) {
+            this.#applyPaseoTreeWidth();
+            if (this.#paseoDrawerSuppressed && this.dataset.paseoSuppressed !== "true") this.dataset.paseoSuppressed = "true";
+            else if (!this.#paseoDrawerSuppressed) delete this.dataset.paseoSuppressed;
+        }
         this.#resizeHandle.setAttribute("aria-valuenow", String(this.#settings.width));
-        this.dataset.collapsed = String(this.#settings.collapsed);
+        const collapsed = String(this.#settings.collapsed);
+        if (this.dataset.collapsed !== collapsed) this.dataset.collapsed = collapsed;
+        if (isPaseoDesktop()) this.#syncPaseoScrollbars();
         this.#collapseButton.setAttribute("aria-expanded", String(!this.#settings.collapsed));
         this.#collapsedTab.setAttribute("aria-expanded", String(!this.#settings.collapsed));
+    }
+    #applyPaseoTreeWidth(): void {
+        const row = this.parentElement;
+        const width = `${this.#effectiveWidth()}px`;
+        if (row?.hasAttribute("data-code-paseo-row") && row.style.getPropertyValue("--code-paseo-tree-width") !== width) {
+            row.style.setProperty("--code-paseo-tree-width", width);
+        }
     }
     #writeLocalSettings(): void {
         try {

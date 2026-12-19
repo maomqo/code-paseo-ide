@@ -310,6 +310,7 @@
   ],
   "scripts": {
     "build": "node scripts/build.mjs",
+    "build:paseo": "node scripts/build.mjs --paseo",
     "build:watch": "node scripts/build.mjs --watch",
     "demo": "node scripts/demo-server.mjs",
     "typecheck": "tsc --noEmit"

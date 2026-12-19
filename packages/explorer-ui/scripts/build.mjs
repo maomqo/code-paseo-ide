@@ -1,4 +1,4 @@
-import {prepareLockedPlugins} from './plugin-distribution.mjs';
+import {stageDistribution} from '../../../scripts/paseo/stage-distribution.mjs';
 import {rebuildPlugins} from './rebuild-plugins.mjs';
 import {checkCatalogs} from '../../../scripts/check-i18n.mjs';
 checkCatalogs();
@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const watch = process.argv.includes("--watch");
+const paseo = process.argv.includes("--paseo") || process.env.PASEO_BUILD === "1";
 const legacyPowerPointAssets = resolve(root, "node_modules", "@extend-ai", "react-pptx", "dist");
 const uiManifest = JSON.parse(await readFile(resolve(root, "package.json"), "utf8"));
 if (typeof uiManifest.version !== "string" || !/^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/.test(uiManifest.version)) {
@@ -87,9 +88,19 @@ const options = {
 
 // Distribution identity is independent of the main application version.
 const requestedPlugins=process.argv.find(arg=>arg.startsWith('--rebuild-plugins='))?.split('=')[1];
+if (paseo && requestedPlugins) throw new Error("Paseo builds consume reviewed plugin releases.");
 if(requestedPlugins)await rebuildPlugins(root,options,requestedPlugins);
-const pluginCatalog = await prepareLockedPlugins(root);
+const pluginCatalog = await stageDistribution(root, { paseo });
 options.define.__CODE_CODEX_PLUGIN_CATALOG__ = JSON.stringify(pluginCatalog);
+if (paseo) {
+  const clips = resolve(root, "../../resources/market-previews");
+  const destination = resolve(root, "dist/market-previews");
+  await mkdir(destination, { recursive: true });
+  for (const file of await readdir(clips)) {
+    if (/^[a-z-]+\.webm$/.test(file)) await copyFile(resolve(clips, file), resolve(destination, file));
+  }
+  await copyFile(resolve(root, "../../resources/startup-examples/catalog.json"), resolve(root, "dist/startup-examples.json"));
+}
 
 await build({
   ...options,
@@ -110,7 +121,7 @@ const languageEn=JSON.parse(await readFile(resolve(root,'../../resources/i18n/en
 const languageZh=JSON.parse(await readFile(resolve(root,'../../resources/i18n/zh-CN.json'),'utf8'));
 const currentCatalog=JSON.parse(options.define.__CODE_CODEX_PLUGIN_CATALOG__);
 const displayNames=JSON.parse(await readFile(resolve(root,'../../resources/plugin-display-names.json'),'utf8'));
-if(Object.keys(displayNames).length!==currentCatalog.length)throw new Error('Plugin display name coverage differs from the catalog');
+if(!paseo && Object.keys(displayNames).length!==currentCatalog.length)throw new Error('Plugin display name coverage differs from the catalog');
 for(const plugin of currentCatalog){const key=`plugin.name.${plugin.id}`;if(displayNames[plugin.id]!==plugin.name||languageEn[key]!==plugin.name||!languageZh[key]?.trim())throw new Error(`Missing or mismatched plugin display name: ${plugin.id}`);}
 
 // Define optional example data only for the core, after pinned plugins and early loader.
@@ -123,7 +134,7 @@ async function hashUiTree(directory){for(const item of (await readdir(directory,
 await hashUiTree(resolve(root,'src'));uiIdentity.update(await readFile(fileURLToPath(import.meta.url)));
 const uiBuildId=uiIdentity.digest('hex').slice(0,12);
 options.define.__CODE_CODEX_BUILD_ID__=JSON.stringify(uiBuildId);
-await writeFile(resolve(root,'dist/ui-build.json'),JSON.stringify({version:uiManifest.version,buildId:uiBuildId})+'\n');
+await writeFile(resolve(root,'dist/ui-build.json'),JSON.stringify({version:uiManifest.version,buildId:uiBuildId,...(paseo && {host:'paseo'})})+'\n');
 if (watch) {
   const injector = await context({
     ...options,

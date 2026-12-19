@@ -11,7 +11,7 @@ export const style3 = String.raw`  .context-menu {
     background: var(--cle-paper-raised);
     border: 1px solid var(--cle-rule-strong);
     border-radius: 8px;
-    box-shadow: 0 9px 28px rgba(0, 0, 0, .18), 0 2px 7px rgba(0, 0, 0, .08);
+    box-shadow: var(--cle-shadow-lg);
   }
   .context-menu[hidden] { display: none; }
   .context-menu-item {
@@ -20,7 +20,7 @@ export const style3 = String.raw`  .context-menu {
     gap: 8px;
     align-items: center;
     width: 100%;
-    height: 30px;
+    height: 28px;
     padding: 0 8px;
     color: var(--cle-ink);
     background: transparent;
@@ -33,6 +33,7 @@ export const style3 = String.raw`  .context-menu {
     cursor: default;
   }
   .context-menu-item:hover:not(:disabled) { background: var(--cle-hover); }
+  .context-menu-item[data-danger="true"] { color: var(--cle-deleted); }
   .context-menu-item:focus-visible {
     background: var(--cle-hover);
     box-shadow: inset 0 0 0 2px var(--cle-focus);
@@ -176,7 +177,7 @@ export const style3 = String.raw`  .context-menu {
     margin: 0;
     z-index: 2147483647;
     min-width: 0;
-    min-height: 30px;
+    min-height: 28px;
     padding: 7px 9px 7px 11px;
     overflow-wrap: anywhere;
     color: var(--cle-ink);
@@ -203,35 +204,55 @@ export const style3 = String.raw`  .context-menu {
   .state {
     grid-row: 4;
     display: grid;
-    align-content: start;
+    align-content: center;
+    justify-items: center;
     gap: 8px;
     min-height: 100%;
-    padding: 30px 20px;
+    padding: 8px 10px;
     color: var(--cle-muted);
+    text-align: center;
   }
   .state[hidden] { display: none; }
+  :host(:is([data-state="error"], [data-state="incompatible"])) .state {
+    align-self: center;
+    flex: 0 1 auto;
+    min-height: 0;
+    margin: 8px;
+    padding: 8px 10px;
+    color: var(--cle-deleted);
+    background: var(--cle-deleted-tint);
+    border: 1px solid var(--cle-deleted);
+    border-radius: 6px;
+  }
+  :host(:is([data-state="booting"], [data-state="loading"])) .state::after {
+    content: "";
+    width: min(120px, 75%);
+    height: 8px;
+    background: var(--cle-subtle);
+    border-radius: 6px;
+    box-shadow: 0 13px var(--cle-subtle);
+  }
   .state-mark {
     display: grid;
     place-items: center;
-    width: 30px;
-    height: 30px;
-    color: var(--cle-muted);
-    background: var(--cle-subtle);
-    border: 1px solid var(--cle-rule);
-    border-radius: 8px;
+    width: 28px;
+    height: 28px;
+    color: var(--cle-placeholder);
   }
+  .state-mark svg { width: 28px; height: 28px; stroke-width: 1.25; }
   .state-title {
     margin: 4px 0 0;
     color: var(--cle-ink);
-    font-size: 14px;
+    font-size: 12.5px;
     font-weight: 600;
     line-height: 20px;
   }
   .state-copy { max-width: 32ch; margin: 0; font-size: 12px; line-height: 18px; }
   .state-action {
-    justify-self: start;
+    justify-self: center;
     margin-top: 5px;
-    padding: 6px 10px;
+    height: 26px;
+    padding: 0 8px;
     color: var(--cle-ink);
     background: var(--cle-paper-raised);
     border: 1px solid var(--cle-rule-strong);

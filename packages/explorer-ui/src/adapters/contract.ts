@@ -4,3 +4,9 @@ export interface RendererAdapter {
   qualifiesRenderer(root?: ParentNode): boolean;
   activeThreadId(root?: ParentNode): string | null;
 }
+
+export interface WorkspaceDestination {
+  serverId: string;
+  kind: "workspace" | "agent";
+  id: string;
+}

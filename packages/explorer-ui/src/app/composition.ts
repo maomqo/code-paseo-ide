@@ -10,6 +10,7 @@ import {installSessionGuard,suspendSessionGuard} from '../features/accounts/sess
 import {MULTI_ACCOUNT_AVAILABLE} from '../core/configuration/optional-features';
 import {discoverSharedDispatcher} from '../../../../resources/account-host-capabilities.js';
 import {runtimeEvent} from '../runtime-events';
+import {isPaseoDesktop} from '../adapters/paseo-desktop';
 
 declare const __CODE_CODEX_BUILD_ID__: string;
 
@@ -53,7 +54,7 @@ export function startApplication(): void {
       // Publish the UI once. Existing retries apply only to account execution
       // ownership; they must not recreate its bridge or wait to show the tree.
       if(!finishAccounts){
-        finishAccounts=await startOwnedApplication(()=>!cancelled,()=>recordHandoff(MULTI_ACCOUNT_AVAILABLE?'committed':'disabled'));
+        finishAccounts=await startOwnedApplication(()=>!cancelled,()=>recordHandoff(MULTI_ACCOUNT_AVAILABLE&&!isPaseoDesktop()?'committed':'disabled'));
         if(!finishAccounts)return;
         recordHandoff('waiting');
       }
@@ -95,6 +96,10 @@ async function startOwnedApplication(current:()=>boolean,commitAccounts:()=>void
   });
   else mount();
   runtimeEvent('startup','interface activation','committed',{version:__CODE_CODEX_VERSION__,nativeBinding:bootstrap.binding,accountHandoffSeparate:true,taskSent:false});
+  if (isPaseoDesktop()) return async () => {
+    releaseRetainedAccountConnection();
+    commitAccounts();
+  };
   return async()=>{
     let acquiredAccountOwner:string|undefined,published=false,releaseAttempted=false;
     const recovery=async<T>(params:Record<string,unknown>):Promise<T>=>{

@@ -4,8 +4,16 @@ export interface DiskLineChange {
   readonly kind: 'added' | 'modified' | 'deleted';
 }
 
+export interface DiskLineComparison extends DiskLineChange {
+  readonly removed: readonly string[];
+}
+
 /** Compare source snapshots with bounded work, returning ranges in the new source. */
 export function diskLineChanges(before: string, after: string): readonly DiskLineChange[] {
+  return diskLineComparison(before, after).map(({ line, count, kind }) => ({ line, count, kind }));
+}
+
+export function diskLineComparison(before: string, after: string): readonly DiskLineComparison[] {
   const split = (text: string) => text.match(/[^\r\n]*(?:\r\n|[\r\n])|[^\r\n]+$/g)?.map(line => line.replace(/\r\n?$/, '\n')) ?? [];
   const previous = split(before);
   const current = split(after);
@@ -20,7 +28,8 @@ export function diskLineChanges(before: string, after: string): readonly DiskLin
   const height = oldEnd - start;
   const width = newEnd - start;
   if (!height && !width) return [];
-  if (!height || !width) return [{ line: start + 1, count: width, kind: width ? 'added' : 'deleted' }];
+  if (!height || !width) return [{ line: start + 1, count: width, kind: width ? 'added' : 'deleted',
+    removed: previous.slice(start, oldEnd) }];
 
   // Myers' shortest edit path. Keep the trace bounded on unrelated inputs.
   let frontier = new Map<number, number>([[1, 0]]);
@@ -39,33 +48,33 @@ export function diskLineChanges(before: string, after: string): readonly DiskLin
         line++;
       }
       if (old >= height && line >= width) {
-        const edits: { line: number; added: boolean }[] = [];
+        const edits: { line: number; added: boolean; text: string }[] = [];
         for (let depth = steps; depth > 0; depth--) {
           const prior = trace[depth]!;
           const delta = old - line;
           const add = cameFromAddition(prior, delta, depth);
           const previousOld = prior.get(delta + (add ? 1 : -1))!;
           const previousLine = previousOld - delta - (add ? 1 : -1);
-          edits.push({ line: start + previousLine + 1, added: add });
+          edits.push({ line: start + previousLine + 1, added: add, text: add ? '' : previous[start + previousOld]! });
           old = previousOld;
           line = previousLine;
         }
-        const changes: DiskLineChange[] = [];
+        const changes: DiskLineComparison[] = [];
         let first = 0;
         let count = 0;
-        let removed = false;
+        let removed: string[] = [];
         const append = () => {
-          if (first) changes.push({ line: first, count, kind: count ? removed ? 'modified' : 'added' : 'deleted' });
+          if (first) changes.push({ line: first, count, kind: count ? removed.length ? 'modified' : 'added' : 'deleted', removed });
         };
         for (const edit of edits.reverse()) {
           if (!first || edit.line > first + count) {
             append();
             first = edit.line;
             count = 0;
-            removed = false;
+            removed = [];
           }
           if (edit.added) count++;
-          else removed = true;
+          else removed.push(edit.text);
         }
         append();
         return changes;

@@ -1,8 +1,6 @@
 export const style5 = String.raw`  .preview-extension {
-    --cle-market-enable: #e5f0fe;
-    --cle-download: #f1eef8;
     display: grid;
-    grid-template-columns: 38px minmax(0, 1fr);
+    grid-template-columns: 36px minmax(0, 1fr);
     column-gap: 10px;
     row-gap: 9px;
     padding: 10px;
@@ -10,6 +8,7 @@ export const style5 = String.raw`  .preview-extension {
     border: 1px solid var(--cle-rule);
     border-radius: 8px;
   }
+  .preview-extension:hover { border-color: var(--cle-rule-strong); }
   .preview-extension[hidden] { display: none !important; }
   .preview-extension { position:relative; }
   .preview-extension:has(> .market-first-look-cloud) { isolation:isolate; }
@@ -26,8 +25,8 @@ export const style5 = String.raw`  .preview-extension {
   .plugin-pin { position:absolute;inset-block-start:5px;inset-inline-end:5px;width:22px;height:22px;padding:4px;display:grid;place-items:center;border:1px solid transparent;border-radius:5px;background:transparent;color:var(--cle-muted);cursor:pointer; }
   .plugin-pin svg { width:14px;height:14px;opacity:.5;fill:none;stroke:currentColor;stroke-width:1.15;stroke-linecap:round;stroke-linejoin:round;pointer-events:none; }
   .plugin-pin:hover,.plugin-pin:focus-visible { background:var(--cle-subtle);border-color:var(--cle-rule); }
-  .plugin-pin:focus-visible { outline:2px solid var(--cle-icon-blue);outline-offset:1px; }
-  .plugin-pin[aria-pressed="true"] { color:var(--cle-icon-blue);background:color-mix(in srgb,var(--cle-icon-blue) 10%,var(--cle-paper)); }
+  .plugin-pin:focus-visible { outline:2px solid var(--cle-signal-text);outline-offset:1px; }
+  .plugin-pin[aria-pressed="true"] { color:var(--cle-signal-text);background:color-mix(in srgb,var(--cle-signal-text) 10%,var(--cle-paper)); }
   .preview-extension[data-package-pending="true"] .preview-extension-copy {
     display: flex;
     flex-direction: column;
@@ -39,38 +38,27 @@ export const style5 = String.raw`  .preview-extension {
   .preview-extension-icon {
     display: grid;
     place-items: center;
-    width: 38px;
-    height: 38px;
-    color: var(--cle-icon-blue);
-    background: color-mix(in srgb, var(--cle-icon-blue) 10%, var(--cle-paper));
-    border: 1px solid color-mix(in srgb, var(--cle-icon-blue) 20%, var(--cle-rule));
+    width: 36px;
+    height: 36px;
+    color: var(--cle-muted);
+    background: var(--cle-subtle);
+    border: 1px solid var(--cle-rule);
     border-radius: 8px;
   }
   .preview-extension-icon svg {
-    width: 23px;
-    height: 23px;
+    width: 15px;
+    height: 15px;
     fill: none;
     stroke: currentColor;
-    stroke-width: 1.15;
+    stroke-width: 1.5;
     stroke-linecap: round;
     stroke-linejoin: round;
+  }
+  .preview-extension:has(.preview-extension-action:is([aria-pressed="true"], [data-enabled="true"])) .preview-extension-icon {
+    background: color-mix(in srgb, var(--cle-signal) 12%, var(--cle-paper));
+    color: var(--cle-signal-text);
   }
   .preview-extension-copy { min-width: 0; }
-  /* Host-owned artwork shares one visual grammar, overriding legacy per-plugin accents. */
-  .preview-extension .preview-extension-icon[data-plugin-icon] {
-    color: var(--cle-icon-blue);
-    background: color-mix(in srgb, var(--cle-icon-blue) 10%, var(--cle-paper));
-    border-color: color-mix(in srgb, var(--cle-icon-blue) 20%, var(--cle-rule));
-  }
-  .preview-extension .preview-extension-icon[data-plugin-icon] svg {
-    width: 23px;
-    height: 23px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.15;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-  }
   .preview-extension-title-row {
     display: flex;
     align-items: flex-start;
@@ -96,12 +84,12 @@ export const style5 = String.raw`  .preview-extension {
     color: var(--cle-muted);
     background: var(--cle-subtle);
     border-radius: 999px;
-    font-size: 9px;
+    font-size: 10px;
     line-height: 15px;
   }
   .preview-extension-status[data-enabled="true"] {
     color: var(--cle-added);
-    background: color-mix(in srgb, var(--cle-added) 11%, var(--cle-paper));
+    background: var(--cle-added-tint);
   }
   .preview-extension-status[hidden],
   .preview-extension-download progress[hidden] { display: none; }
@@ -142,20 +130,15 @@ export const style5 = String.raw`  .preview-extension {
     min-width: 58px;
     min-height: 25px;
     padding: 3px 10px;
-    color: #173b66;
-    background: var(--cle-market-enable);
-    border: 1px solid color-mix(in srgb, var(--cle-market-enable) 80%, #69aaf5);
-    border-radius: 5px;
+    color: var(--cle-signal-fg);
+    background: var(--cle-signal);
+    border: 1px solid var(--cle-signal);
+    border-radius: 6px;
     cursor: pointer;
     font-size: 10.5px;
     font-weight: 600;
   }
   .preview-extension-action:hover { filter: brightness(1.06); }
-  .preview-extension-action[data-package-action="download"] {
-    color: #34204f;
-    background: var(--cle-download);
-    border: 1px solid color-mix(in srgb, var(--cle-download) 80%, #7854b8);
-  }
   .preview-extension-action:disabled {
     cursor: default;
     filter: none;

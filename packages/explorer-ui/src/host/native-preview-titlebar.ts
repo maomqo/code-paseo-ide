@@ -1,7 +1,8 @@
 import { activePageElements, MAIN_SURFACE_SELECTOR, NATIVE_FIXED_TITLEBAR_SELECTOR } from '../adapters/codex-26.715';
 import type { ProbeResult } from '../host-update-background';
+import { PASEO_HEADER_HEIGHT } from '../adapters/codex-layout-version';
 
-export const NATIVE_PREVIEW_TAB_HEIGHT = 42;
+export const NATIVE_PREVIEW_TAB_HEIGHT = PASEO_HEADER_HEIGHT;
 
 export const NATIVE_PREVIEW_RESERVATION_CSS = `
 main:has(> [data-code-codex-owned="true"][data-native-header-separated]) > div > [data-app-shell-workspace-layout] {

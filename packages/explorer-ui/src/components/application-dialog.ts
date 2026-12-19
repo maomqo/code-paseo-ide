@@ -1,5 +1,7 @@
 import { getLocale, subscribeLanguage, t } from '../i18n';
 import { icons } from '../icons';
+import { isPaseoDesktop } from '../adapters/paseo-desktop';
+import { paseoTheme } from '../host/appearance/theme-probe';
 import type releaseNotes from '../release-notes.json';
 
 type BannerDialog = { image: string } & (
@@ -63,15 +65,24 @@ export class ApplicationDialog {
     // Host tokens can disappear independently after an official update. Own a
     // paired palette so a missing surface can never produce white-on-white.
     const preference = window.matchMedia('(prefers-color-scheme: dark)');
+    const paseo = isPaseoDesktop();
     const applyTheme = () => {
       const html = document.documentElement;
       const explicitLight = html.dataset.theme === 'light' || html.classList.contains('light') || html.classList.contains('electron-light');
       const explicitDark = html.dataset.theme === 'dark' || html.classList.contains('dark') || html.classList.contains('electron-dark');
       const scheme = getComputedStyle(html).colorScheme.replace(/\bonly\b/g, '').trim();
-      const dark = !explicitLight && (explicitDark || scheme === 'dark' || (scheme !== 'light' && preference.matches));
-      const palette = dark
-        ? { surface: '#202123', text: '#f5f5f5', border: '#62656a', action: '#f5f5f5', actionText: '#161616', focus: '#8ab4ff' }
-        : { surface: '#ffffff', text: '#161616', border: '#767676', action: '#161616', actionText: '#ffffff', focus: '#0866d9' };
+      const dark = paseo ? paseoTheme() === 'dark'
+        : !explicitLight && (explicitDark || scheme === 'dark' || (scheme !== 'light' && preference.matches));
+      const palette = paseo ? {
+        surface: `var(--colors-popover, var(--colors-surface2, ${dark ? '#272A29' : '#ffffff'}))`,
+        text: `var(--colors-foreground, ${dark ? '#fafafa' : '#1a1a1e'})`,
+        border: `var(--colors-border-accent, ${dark ? 'rgba(250, 250, 250, 0.085)' : 'rgba(26, 26, 30, 0.09)'})`,
+        action: 'var(--colors-accent, #20744A)',
+        actionText: 'var(--colors-accent-foreground, #ffffff)',
+        focus: 'var(--colors-ring, var(--colors-accent, #20744A))',
+      } : dark
+        ? { surface: '#202123', text: '#f5f5f5', border: '#62656a', action: '#f5f5f5', actionText: '#161616', focus: 'Highlight' }
+        : { surface: '#ffffff', text: '#161616', border: '#767676', action: '#161616', actionText: '#ffffff', focus: 'Highlight' };
       dialog.style.colorScheme = dark ? 'dark' : 'light';
       for (const [name, value] of Object.entries(palette)) dialog.style.setProperty(`--code-codex-dialog-${name}`, value);
     };
@@ -88,7 +99,7 @@ export class ApplicationDialog {
       .checkbox input{margin:0;accent-color:var(--code-codex-dialog-focus)}
       button{box-sizing:border-box;min-width:78px;min-height:34px;padding:6px 18px;border:1px solid var(--code-codex-dialog-border);border-radius:999px;background:var(--code-codex-dialog-surface);color:var(--code-codex-dialog-text);font:600 14px/20px -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;cursor:pointer}
       button[data-accept]{background:var(--code-codex-dialog-action);color:var(--code-codex-dialog-actionText);border-color:transparent}
-      button:focus-visible{outline:2px solid var(--code-codex-dialog-focus);outline-offset:3px}
+      button:focus-visible,input:focus-visible{outline:2px solid var(--code-codex-dialog-focus);outline-offset:3px}
       :host([data-banner]){position:relative}
       :host([data-banner]) img{display:block;width:100%;height:214px;object-fit:cover}
       :host([data-banner]) h2{font-size:23px;line-height:1.25;margin:0 0 14px}

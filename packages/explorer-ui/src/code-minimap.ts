@@ -1,6 +1,7 @@
 import { SYNTAX_TOKEN_KINDS, type SyntaxHighlight, type SyntaxTokenKind } from "./syntax-highlight";
 import { runtimeEvent } from "./runtime-events";
 import { attachVerticalScrollbar, SCROLLBAR_HIT_SIZE, thinScrollbarStyles } from './components/scroll-activity';
+import { isPaseoDesktop } from './adapters/paseo-desktop';
 
 export const CODE_MINIMAP_PREFERENCE = "code-codex:code-minimap:v1";
 
@@ -13,6 +14,8 @@ export const codeMinimapStyles = `
      dimensions below, restoring the source's unwanted vertical track. */
   .code-source-scroller, .code-vertical-scrollbar { scrollbar-color: auto; scrollbar-width: auto; }
   .code-source-scroller::-webkit-scrollbar { width: 0; height: 0; }
+  .code-source-scroller[data-code-codex-overlay-scrollbar="paseo"] { scrollbar-width: none !important; }
+  .code-source-scroller[data-code-codex-overlay-scrollbar="paseo"]::-webkit-scrollbar { display: none; }
   .code-vertical-scrollbar { min-width: 0; align-self: start; overflow-x: hidden; overflow-y: scroll; background: var(--cle-main-bg); }
   ${thinScrollbarStyles('.code-vertical-scrollbar')}
   .code-vertical-scrollbar > div { width: 1px; pointer-events: none; }
@@ -66,7 +69,7 @@ export class CodeMinimap {
   private readonly scrollbar: HTMLElement;
   private readonly scrollExtent: HTMLElement;
   private readonly horizontalScrollbar: HTMLInputElement;
-  private readonly verticalScrollbar: ReturnType<typeof attachVerticalScrollbar>;
+  private readonly verticalScrollbar?: ReturnType<typeof attachVerticalScrollbar>;
   private readonly probes = new Map<SyntaxTokenKind, HTMLElement>();
   private readonly resize: ResizeObserver;
   private readonly theme: MutationObserver;
@@ -89,7 +92,8 @@ export class CodeMinimap {
   private drag: { id: number; y: number; scroll: number } | null = null;
 
   constructor(private readonly surface: HTMLElement, private readonly scroller: HTMLElement,
-    private readonly sourceElement: HTMLElement, enabled: boolean, truncated: boolean) {
+    private readonly sourceElement: HTMLElement, enabled: boolean, truncated: boolean,
+    onModifiedWheel?: (event: WheelEvent) => boolean) {
     const doc = surface.ownerDocument;
     this.win = doc.defaultView!;
     this.enabled = enabled;
@@ -134,7 +138,10 @@ export class CodeMinimap {
     this.horizontalScrollbar.setAttribute('aria-label', 'Scroll code horizontally');
     scroller.classList.add("code-source-scroller");
     surface.append(this.element, this.scrollbar, this.horizontalScrollbar);
-    this.verticalScrollbar = attachVerticalScrollbar(this.scrollbar, 'editor');
+    const paseo = isPaseoDesktop();
+    this.scrollbar.hidden = paseo;
+    this.verticalScrollbar = paseo ? attachVerticalScrollbar(scroller, 'editor', surface, onModifiedWheel)
+      : attachVerticalScrollbar(this.scrollbar, 'editor');
     const options = { signal: this.abort.signal };
     this.horizontalScrollbar.addEventListener('input', () => {
       scroller.scrollLeft = this.horizontalScrollbar.valueAsNumber;
@@ -143,7 +150,7 @@ export class CodeMinimap {
     scroller.addEventListener("scroll", () => {
       if (this.lastScrollTop !== scroller.scrollTop) {
         this.showScrollActivity();
-        this.verticalScrollbar.reveal();
+        this.verticalScrollbar?.reveal();
       }
       this.lastScrollTop = scroller.scrollTop;
       this.syncScrollbar(); this.schedule();
@@ -224,10 +231,14 @@ export class CodeMinimap {
     if (!enabled) this.resetViewportVisibility();
     this.invalidate();
   }
+  refreshGeometry(): void {
+    this.verticalScrollbar?.refresh();
+    this.invalidate();
+  }
   setSuspended(suspended: boolean): void {
     if (this.suspended === suspended) return;
     this.suspended = suspended;
-    this.verticalScrollbar.pause(suspended);
+    this.verticalScrollbar?.pause(suspended);
     runtimeEvent("code-minimap", "controller", suspended ? "suspended" : "resumed");
     if (suspended) { this.endDrag(); this.resetViewportVisibility(); this.win.cancelAnimationFrame(this.frame); this.frame = 0; }
     else this.invalidate();
@@ -258,20 +269,22 @@ export class CodeMinimap {
   }
   private syncScrollbar(): void {
     const maxScroll = Math.max(0, this.scroller.scrollHeight - this.scroller.clientHeight);
-    this.surface.style.setProperty("--code-scrollbar-width", maxScroll ? `${SCROLLBAR_HIT_SIZE}px` : "0px");
+    this.surface.style.setProperty("--code-scrollbar-width", maxScroll && !this.scrollbar.hidden ? `${SCROLLBAR_HIT_SIZE}px` : "0px");
     // Editor footer stays outside the track; a horizontal scrollbar changes
     // clientHeight, so copy the scroll RANGE rather than the total source height.
-    this.scrollbar.style.height = `${this.scroller.offsetHeight}px`;
-    this.scrollbar.style.marginTop = `${Math.max(0, this.scroller.getBoundingClientRect().top - this.surface.getBoundingClientRect().top)}px`;
-    this.scrollExtent.style.height = `${this.scrollbar.clientHeight + maxScroll}px`;
-    if (this.scrollbar.scrollTop !== this.scroller.scrollTop) this.scrollbar.scrollTop = this.scroller.scrollTop;
+    if (!this.scrollbar.hidden) {
+      this.scrollbar.style.height = `${this.scroller.offsetHeight}px`;
+      this.scrollbar.style.marginTop = `${Math.max(0, this.scroller.getBoundingClientRect().top - this.surface.getBoundingClientRect().top)}px`;
+      this.scrollExtent.style.height = `${this.scrollbar.clientHeight + maxScroll}px`;
+      if (this.scrollbar.scrollTop !== this.scroller.scrollTop) this.scrollbar.scrollTop = this.scroller.scrollTop;
+    }
     const horizontalMax = Math.max(0, this.scroller.scrollWidth - this.scroller.clientWidth);
     this.horizontalScrollbar.hidden = horizontalMax === 0;
     this.horizontalScrollbar.max = String(horizontalMax);
     this.horizontalScrollbar.valueAsNumber = this.scroller.scrollLeft;
     const thumb = this.scroller.clientWidth / Math.max(1, this.scroller.scrollWidth) * 100;
     this.horizontalScrollbar.style.setProperty('--cle-scroll-thumb-span', `clamp(15px, ${thumb * .44}%, 64px)`);
-    this.verticalScrollbar.refresh();
+    this.verticalScrollbar?.refresh();
   }
   private paint(): void {
     const hidden = !this.enabled || this.surface.clientWidth < 520;
@@ -363,7 +376,7 @@ export class CodeMinimap {
     runtimeEvent("code-minimap", "controller", "disposed", { lineCount: this.rows.length });
     this.win.cancelAnimationFrame(this.frame); this.frame = 0;
     this.abort.abort(); this.resize.disconnect(); this.theme.disconnect();
-    this.verticalScrollbar.dispose();
+    this.verticalScrollbar?.dispose();
     this.scroller.classList.remove("code-source-scroller");
     this.scrollbar.remove(); this.horizontalScrollbar.remove(); this.surface.style.removeProperty("--code-scrollbar-width");
     this.rows = []; this.probes.clear(); this.canvas.width = this.canvas.height = 0;

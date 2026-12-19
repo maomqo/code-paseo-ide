@@ -86,6 +86,7 @@ export function cloneView(view: MainPreviewFileView): MainPreviewFileView {
         ...(view.version === undefined ? {} : { version: view.version }),
         ...(view.lineEnding === undefined ? {} : { lineEnding: view.lineEnding }),
         ...(view.diskChanges?.length ? { diskChanges: view.diskChanges } : {}),
+        ...(view.diskChangeBase === undefined ? {} : { diskChangeBase: view.diskChangeBase }),
       };
     case "git-diff":
       return {
@@ -107,6 +108,7 @@ export function cloneView(view: MainPreviewFileView): MainPreviewFileView {
         ...(view.version === undefined ? {} : { version: view.version }),
         ...(view.lineEnding === undefined ? {} : { lineEnding: view.lineEnding }),
         ...(view.diskChanges?.length ? { diskChanges: view.diskChanges } : {}),
+        ...(view.diskChangeBase === undefined ? {} : { diskChangeBase: view.diskChangeBase }),
       };
     case "image":
     case "video":
@@ -178,10 +180,16 @@ export function normalizeState(state: MainPreviewState): MainPreviewState {
       path: state.editor.path,
       draft: state.editor.draft,
       saving: state.editor.saving,
+      ...(state.editor.dirty === undefined ? {} : { dirty: state.editor.dirty }),
       ...(state.editor.error === undefined ? {} : { error: state.editor.error }),
     }
     : undefined;
-  return { activePath, tabs, enabledPreviewers, ...(editor ? { editor } : {}) };
+  const dirtyPaths = state.dirtyPaths?.filter(path => seen.has(path));
+  const diskPaths = state.diskPaths && Object.fromEntries(
+    Object.entries(state.diskPaths).filter(([path, display]) => seen.has(path) && typeof display === "string"),
+  );
+  return { activePath, tabs, enabledPreviewers, ...(editor ? { editor } : {}),
+    ...(dirtyPaths && { dirtyPaths }), ...(diskPaths && { diskPaths }) };
 }
 
 

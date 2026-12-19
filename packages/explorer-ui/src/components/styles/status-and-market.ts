@@ -16,8 +16,8 @@ export const style4 = String.raw`  .statusbar {
     color: var(--cle-ink);
     background: var(--cle-paper-raised);
     border: 1px solid var(--cle-rule-strong);
-    border-radius: 10px;
-    box-shadow: 0 14px 34px rgba(12, 18, 28, .2), 0 3px 10px rgba(12, 18, 28, .12);
+    border-radius: 12px;
+    box-shadow: var(--cle-shadow-lg);
     animation: cle-market-in 130ms cubic-bezier(.2, .8, .2, 1) both;
   }
   .update-popover[hidden] { display: none; }
@@ -53,9 +53,9 @@ export const style4 = String.raw`  .statusbar {
     font-weight: 600;
   }
   .update-actions .update-install {
-    color: #fff;
-    background: var(--cle-focus);
-    border-color: var(--cle-focus);
+    color: var(--cle-signal-fg);
+    background: var(--cle-signal);
+    border-color: var(--cle-signal);
   }
   .update-actions button:hover:not(:disabled) { filter: brightness(.96); }
   .update-actions button:focus-visible { outline: 2px solid var(--cle-focus); outline-offset: 2px; }
@@ -66,19 +66,26 @@ export const style4 = String.raw`  .statusbar {
     z-index: 20;
     bottom: calc(100% + 8px);
     left: 8px;
-    width: min(320px, calc(100% - 16px));
+    width: min(348px, calc(100vw - 24px));
     max-height: min(390px, calc(100vh - 126px));
     overflow: visible;
     color: var(--cle-ink);
     background: var(--cle-paper-raised);
     border: 1px solid var(--cle-rule-strong);
-    border-radius: 10px;
-    box-shadow: 0 14px 34px rgba(12, 18, 28, 0.2), 0 3px 10px rgba(12, 18, 28, 0.12);
+    border-radius: 12px;
+    box-shadow: var(--cle-shadow-lg);
     font-size: 12px;
     line-height: 1.45;
     animation: cle-market-in 130ms cubic-bezier(.2, .8, .2, 1) both;
   }
   .preview-market-popover[hidden] { display: none; }
+  .preview-market-popover[popover]:popover-open {
+    position: fixed;
+    inset: 40px auto auto 12px;
+    max-height: calc(100vh - 52px);
+    margin: 0;
+    -webkit-app-region: no-drag;
+  }
   .background-hover-preview {
     position: fixed;
     inset: 0 auto auto 0;
@@ -88,7 +95,7 @@ export const style4 = String.raw`  .statusbar {
     object-fit: cover;
     overflow: hidden;
     border: 1px solid var(--cle-rule-strong);
-    border-radius: 10px;
+    border-radius: 12px;
     background: var(--cle-paper-raised);
     box-shadow: 0 10px 24px rgb(0 0 0 / 25%);
     pointer-events: none;
@@ -153,23 +160,23 @@ export const style4 = String.raw`  .statusbar {
     top: 0;
     z-index: 2;
     display: grid;
-    width: fit-content;
-    grid-template-columns: repeat(3, max-content);
+    width: 100%;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 2px;
     padding: 2px;
     background: var(--cle-subtle);
     border: 1px solid var(--cle-rule);
-    border-radius: 7px;
+    border-radius: 8px;
   }
   .preview-market-category {
     min-width: 0;
     padding: 5px 6px;
     color: var(--cle-muted);
     background: transparent;
-    border: 0;
-    border-radius: 5px;
+    border: 1px solid transparent;
+    border-radius: 6px;
     cursor: pointer;
-    font-size: 10px;
+    font-size: 12px;
     font-weight: 650;
     line-height: 14px;
     letter-spacing: .01em;
@@ -180,8 +187,8 @@ export const style4 = String.raw`  .statusbar {
   .preview-market-category:hover { color: var(--cle-ink); background: var(--cle-hover); }
   .preview-market-category[aria-selected="true"] {
     color: var(--cle-ink);
-    background: var(--cle-paper);
-    box-shadow: 0 1px 2px rgba(12, 18, 28, .08);
+    background: var(--colors-surface-segment-thumb, var(--cle-paper));
+    border-color: var(--colors-border-segment-thumb, var(--cle-rule));
   }
   .preview-market-category:focus-visible { outline: 2px solid var(--cle-focus); outline-offset: 1px; }
   .preview-market-section-list {

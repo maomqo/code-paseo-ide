@@ -4,8 +4,11 @@ import { WorkspaceBridge } from "../../bridge";
 import { type GitCommitResult,type GitCommitSummary } from "../../contracts/explorer-model";
 import { gitHistoryError,normalizeGitCommit,normalizeGitHistory } from "../../git-history-facade";
 import type { HistoryHost } from "../../git-history-runtime";
-import { pluginExport as readPluginExport } from "../../plugin-runtime";
+import { ensurePluginPackage, pluginExport as readPluginExport } from "../../plugin-runtime";
 import { recordCaughtRuntimeError } from "../../runtime-operations";
+import { isPaseoDesktop } from "../../adapters/paseo-desktop";
+import { errorCode } from "../../core/bridge/response-validation";
+const ENABLED_KEY = "code-paseo:git-history-enabled";
 export interface GitHistorySettingsControllerPorts {
  readonly openGitDiff:(hash:string,path:string)=>Promise<void>;
   readonly frame: HTMLElement;
@@ -39,25 +42,58 @@ export class GitHistorySettingsController {
       this.closeGitHistory(true);
       return;
     }
+    this.enableGitHistory();
+    this.savePaseoPreference();
+    this.host.closePreviewMarket(false);
+    void this.loadGitHistory(true);
+  }
+  restoreGitHistory(): void {
+    if (!isPaseoDesktop()) return;
+    try {
+      if (localStorage.getItem(ENABLED_KEY) === "true" && !this.gitHistoryOpen) this.enableGitHistory();
+    } catch { /* Window preferences remain available. */ }
+  }
+  private savePaseoPreference(): void {
+    if (!isPaseoDesktop()) return;
+    try { localStorage.setItem(ENABLED_KEY, String(this.gitHistoryOpen)); }
+    catch { /* Window preferences remain available. */ }
+  }
+  private enableGitHistory(): void {
     this.gitHistoryOpen=true;
-    this.host.frame.dataset.gitHistoryOpen="true";
-    this.gitHistoryPanel.hidden=false;
     this.host.gitHistoryOpenButton.setAttribute("aria-expanded","true");
     this.host.gitHistoryOpenButton.textContent="Disable";
     this.host.gitHistoryOpenButton.dataset.enabled="true";
     this.showGitHistoryList();
-    this.host.closePreviewMarket(false);
+    this.setGitHistoryCollapsed(isPaseoDesktop());
+    if (!isPaseoDesktop()) this.showRepository();
+  }
+  private showRepository(): void {
+    this.gitHistoryPanel.hidden = false;
+    this.host.frame.dataset.gitHistoryOpen = "true";
     requestAnimationFrame(() => this.syncGitHistoryResizeAria());
-    void this.loadGitHistory(true);
+  }
+  private hideRepository(): void {
+    this.gitHistoryPanel.hidden = true;
+    delete this.host.frame.dataset.gitHistoryOpen;
+  }
+  private setGitHistoryCollapsed(collapsed: boolean): void {
+    this.gitHistoryPanel.dataset.collapsed = String(collapsed);
+    this.host.frame.dataset.gitHistoryCollapsed = String(collapsed);
+    this.gitHistoryPanel.querySelector(".git-history-toggle")?.setAttribute("aria-expanded", String(!collapsed));
+    if (collapsed) this.cancelGitHistoryResize();
+    else requestAnimationFrame(() => this.syncGitHistoryResizeAria());
+  }
+  toggleGitHistoryDrawer(): void {
+    if (!this.gitHistoryPanel.hidden) this.setGitHistoryCollapsed(this.gitHistoryPanel.dataset.collapsed !== "true");
   }
   closeGitHistory(restoreFocus: boolean): void {
     if(!this.gitHistoryOpen&&this.gitHistoryPanel.hidden) return;
     this.gitHistoryOpen=false;
+    this.savePaseoPreference();
     this.gitHistoryGeneration+=1;
     this.gitHistoryLoading=false;
     this.cancelGitHistoryResize();
-    delete this.host.frame.dataset.gitHistoryOpen;
-    this.gitHistoryPanel.hidden=true;
+    this.hideRepository();
     this.host.gitHistoryOpenButton.setAttribute("aria-expanded","false");
     this.host.gitHistoryOpenButton.textContent="Enable";
     delete this.host.gitHistoryOpenButton.dataset.enabled;
@@ -99,17 +135,17 @@ export class GitHistorySettingsController {
   }
   setGitHistoryHeight(height: number): void {
     const frameHeight=this.host.frame.getBoundingClientRect().height;
-    const minimum=120;
-    const maximum=Math.max(minimum,frameHeight-170);
+    const minimum=100;
+    const maximum=Math.max(minimum,frameHeight*.55);
     const nextHeight=Math.round(Math.min(maximum,Math.max(minimum,height)));
     this.host.frame.style.setProperty("--cle-git-history-height",`${nextHeight}px`);
     this.host.gitHistoryResizeHandle.setAttribute("aria-valuemax",String(Math.round(maximum)));
     this.host.gitHistoryResizeHandle.setAttribute("aria-valuenow",String(nextHeight));
   }
   syncGitHistoryResizeAria(): void {
-    if(!this.gitHistoryOpen) return;
+    if(!this.gitHistoryOpen||this.gitHistoryPanel.hidden||this.gitHistoryPanel.dataset.collapsed==="true") return;
     const frameHeight=this.host.frame.getBoundingClientRect().height;
-    const maximum=Math.max(120,frameHeight-170);
+    const maximum=Math.max(100,frameHeight*.55);
     const currentHeight=Math.round(this.gitHistoryPanel.getBoundingClientRect().height);
     this.host.gitHistoryResizeHandle.setAttribute("aria-valuemax",String(Math.round(maximum)));
     this.host.gitHistoryResizeHandle.setAttribute("aria-valuenow",String(currentHeight));
@@ -127,6 +163,10 @@ export class GitHistorySettingsController {
   }
   prepareGitHistoryForThreadSwitch(): void {
     if(!this.gitHistoryOpen) return;
+    if (isPaseoDesktop()) {
+      this.hideRepository();
+      this.setGitHistoryCollapsed(true);
+    }
     this.gitHistoryGeneration+=1;
     this.gitHistoryLoading=false;
     this.gitHistoryCommits=[];
@@ -142,6 +182,7 @@ export class GitHistorySettingsController {
   }
   showGitHistoryUnavailable(message: string): void {
     if(!this.gitHistoryOpen) return;
+    if (isPaseoDesktop()) this.hideRepository();
     this.gitHistoryGeneration+=1;
     this.gitHistoryLoading=false;
     this.gitHistoryCommits=[];
@@ -173,6 +214,8 @@ export class GitHistorySettingsController {
       this.host.gitHistoryLoadMoreButton.hidden=true;
     }
     try {
+      if (isPaseoDesktop()) await ensurePluginPackage("git-history");
+      if (generation!==this.gitHistoryGeneration||!this.gitHistoryOpen) return;
       const raw=await bridge.request<unknown>("explorer.git.history",{
         skip: reset? 0:this.gitHistoryCommits.length,
         limit: 50,
@@ -184,11 +227,14 @@ export class GitHistorySettingsController {
         :[...this.gitHistoryCommits,...result.commits];
       this.gitHistoryHasMore=result.hasMore;
       this.gitHistoryBranch.textContent=result.branch;
+      this.gitHistoryBranch.title=result.branch;
+      this.showRepository();
       this.renderGitHistoryList();
     } catch(error) {
       recordCaughtRuntimeError("#loadGitHistory",error);
 
       if(generation===this.gitHistoryGeneration&&this.gitHistoryOpen) {
+        if (isPaseoDesktop() && errorCode(error) === "NOT_GIT_REPOSITORY") this.hideRepository();
         this.showGitHistoryError(gitHistoryError(error));
       }
     } finally {

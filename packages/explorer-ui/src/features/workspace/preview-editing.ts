@@ -277,11 +277,12 @@ export class PreviewEditingController {
       this.host.flushQueuedThreadSwitch();
     }
   }
-  async saveCopy(): Promise<void> {
-    if (this.drafts.saving || !this.drafts.path) return;
-    const tab = this.host.previewTabs.find(candidate => candidate.path === this.drafts.path);
+  async saveCopy(selected?: PreviewTab): Promise<void> {
+    if (this.drafts.saving) return;
+    const tab = selected ?? this.host.previewTabs.find(candidate => candidate.path === this.drafts.path);
     if (!tab || !isEditablePreview(tab.view)) return;
-    const encoded = new TextEncoder().encode(restoreLineEndings(this.drafts.text, tab.view.lineEnding));
+    const text = tab.path === this.drafts.path ? this.drafts.text : normalizeTextareaText(previewText(tab.view));
+    const encoded = new TextEncoder().encode(restoreLineEndings(text, tab.view.lineEnding));
     if (encoded.length > 64 * 1024) {
       this.drafts.error = 'This draft is larger than the 64 KB editing limit.';
       this.host.syncMainPreview();

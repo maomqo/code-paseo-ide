@@ -1,68 +1,97 @@
-export const SCROLLBAR_HIT_SIZE = 7;
+import { isPaseoDesktop } from '../adapters/paseo-desktop';
+
+export const SCROLLBAR_HIT_SIZE = 8;
 const SCROLLBAR_HOVER_SIZE = 12;
 
 export const thinScrollbarStyles = (selector: string): string => `
-  ${selector} { scrollbar-width: auto; scrollbar-color: auto; }
-  ${selector}::-webkit-scrollbar { width: ${SCROLLBAR_HIT_SIZE}px; height: ${SCROLLBAR_HIT_SIZE}px; }
-  ${selector}::-webkit-scrollbar-button { display: none; }
-  ${selector}::-webkit-scrollbar-track { background: transparent; }
-  ${selector}::-webkit-scrollbar-thumb {
-    border: 2px solid transparent;
-    border-radius: 999px;
-    background-color: transparent;
-    background-clip: padding-box;
-  }
-  ${selector}::-webkit-scrollbar-thumb:horizontal { border-inline-width: 8px; min-width: 26px; }
-  ${selector}:not([data-code-codex-overlay-scrollbar])[data-code-codex-scrolling]::-webkit-scrollbar-thumb:vertical,
-  ${selector}:not([data-code-codex-overlay-scrollbar])[data-code-codex-scroll-hover-y]::-webkit-scrollbar-thumb:vertical,
-  ${selector}[data-code-codex-scroll-hover-x]::-webkit-scrollbar-thumb:horizontal,
-  ${selector}:not([data-code-codex-overlay-scrollbar])::-webkit-scrollbar-thumb:hover,
-  ${selector}:not([data-code-codex-overlay-scrollbar])::-webkit-scrollbar-thumb:active {
-    background-color: var(--code-codex-scroll-thumb, #9d9d9d);
-  }
+${selector} { scrollbar-width: auto; scrollbar-color: auto; }
+${selector}::-webkit-scrollbar { width: 8px; height: 8px; background: transparent; }
+${selector}::-webkit-scrollbar-track, ${selector}::-webkit-scrollbar-corner { background: transparent; }
+${selector}::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--cle-placeholder, GrayText) 65%, transparent);
+  background-clip: content-box;
+}
+${selector}::-webkit-scrollbar-thumb:hover { background: var(--cle-muted, GrayText); background-clip: content-box; }
+${selector}[data-code-codex-overlay-scrollbar]::-webkit-scrollbar-thumb { background: transparent; }
+${selector}[data-code-codex-overlay-scrollbar="paseo"] { scrollbar-width: none !important; }
+${selector}[data-code-codex-overlay-scrollbar="paseo"]::-webkit-scrollbar { width: 0; height: 0; display: none; }
 `;
 
-// The native track still reserves its gutter. A separate, shorter thumb makes
-// paint length independent of Chromium's hit testing and minimum thumb size.
-export function attachVerticalScrollbar(scroller: HTMLElement, pane: 'explorer' | 'editor' | 'conversation') {
+export function attachVerticalScrollbar(scroller: HTMLElement, pane: 'explorer' | 'editor' | 'conversation', edge = scroller,
+  onModifiedWheel?: (event: WheelEvent) => boolean) {
   const document = scroller.ownerDocument;
   const win = document.defaultView!;
+  const paseo = isPaseoDesktop(win);
   const lifetime = new AbortController();
   const options = { signal: lifetime.signal };
   const rail = document.createElement('div');
   const thumb = document.createElement('div');
   rail.dataset.codeCodexScrollRail = pane;
   rail.setAttribute('aria-hidden', 'true');
-  Object.assign(rail.style, { position: 'fixed', zIndex: '34', width: '10px', cursor: 'default', touchAction: 'none' });
+  const railWidth = paseo ? 12 : 10;
+  const idle = paseo ? 900 : 1100;
+  const reducedMotion = win.matchMedia('(prefers-reduced-motion: reduce)');
+  Object.assign(rail.style, { position: 'fixed', zIndex: paseo ? '25' : '34', width: `${railWidth}px`, cursor: 'default', touchAction: 'none' });
   Object.assign(thumb.style, {
-    position: 'absolute', right: '2px', width: '3px', borderRadius: '999px', opacity: '0',
+    position: 'absolute', right: '2px', width: paseo ? '4px' : '3px', borderRadius: '999px', opacity: '0',
     backgroundColor: 'var(--code-codex-scroll-thumb, #9d9d9d)', pointerEvents: 'none',
   });
   rail.append(thumb);
   document.body.append(rail);
-  scroller.setAttribute('data-code-codex-overlay-scrollbar', '');
+  scroller.setAttribute('data-code-codex-overlay-scrollbar', paseo ? 'paseo' : '');
+  rail.hidden = true;
 
   let range = 0, travel = 0, thumbSize = 0, frame = 0, timer = 0;
   let hovered = false;
+  let railHovered = false;
   let paused = false;
   let drag: { pointer: number; start: number; scroll: number } | undefined;
-  const syncOpacity = () => { thumb.style.opacity = hovered || drag || timer ? '1' : '0'; };
+  const syncOpacity = () => {
+    const active = hovered || railHovered || !!drag;
+    thumb.style.opacity = active || timer ? '1' : '0';
+    if (paseo) thumb.style.backgroundColor = active
+      ? 'color-mix(in srgb, var(--colors-foreground-muted, #71717a) 85%, transparent)'
+      : 'color-mix(in srgb, var(--colors-foreground-extra-muted, #a1a1aa) 45%, transparent)';
+  };
+  const syncMotion = () => { thumb.style.transition = paseo && !reducedMotion.matches ? 'opacity 180ms ease, background-color 120ms ease' : 'none'; };
+  reducedMotion.addEventListener('change', syncMotion, options);
+  syncMotion();
+  syncOpacity();
   const reveal = () => {
     win.clearTimeout(timer);
-    timer = win.setTimeout(() => { timer = 0; syncOpacity(); }, 1100);
+    timer = win.setTimeout(() => { timer = 0; syncOpacity(); }, idle);
     syncOpacity();
   };
   const render = () => {
     frame = 0;
     const bounds = scroller.getBoundingClientRect();
+    const layoutEdge = edge.getBoundingClientRect();
     range = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-    const height = scroller.clientHeight - 4;
-    rail.hidden = paused || !scroller.isConnected || bounds.width <= 0 || height <= 0 || range <= 0;
-    if (rail.hidden) return;
-    thumbSize = Math.min(height, 62, Math.max(15, height * scroller.clientHeight / scroller.scrollHeight * .42));
+    const inset = paseo ? 4 : 2;
+    const height = scroller.clientHeight - inset * 2;
+    rail.hidden = paused || !scroller.isConnected || bounds.width <= 0 || height <= 0 || range <= 0 ||
+      !scroller.checkVisibility({ checkVisibilityCSS: true });
+    if (rail.hidden) {
+      if (paseo) {
+        hovered = railHovered = false;
+        win.clearTimeout(timer);
+        timer = 0;
+        syncOpacity();
+      }
+      return;
+    }
+    thumbSize = paseo
+      ? Math.round(Math.min(height, Math.max(40, Math.min(height * scroller.clientHeight / scroller.scrollHeight, 96, height * .42))))
+      : Math.min(height, 62, Math.max(15, height * scroller.clientHeight / scroller.scrollHeight * .42));
     travel = height - thumbSize;
-    rail.style.left = `${bounds.right - 10}px`;
-    rail.style.top = `${bounds.top + 2}px`;
+    if (paseo) {
+      const drawer = host?.matches('[data-placement="drawer"], [data-paseo-drawer]');
+      rail.style.zIndex = drawer ? (pane === 'explorer' ? '2147483001' : '2147482999') : '25';
+    }
+    rail.style.left = `${layoutEdge.right - railWidth - (paseo ? 2 : 0)}px`;
+    rail.style.top = `${bounds.top + inset}px`;
     rail.style.height = `${height}px`;
     thumb.style.height = `${thumbSize}px`;
     thumb.style.transform = `translateY(${travel * Math.min(1, Math.max(0, scroller.scrollTop / range))}px)`;
@@ -70,12 +99,47 @@ export function attachVerticalScrollbar(scroller: HTMLElement, pane: 'explorer' 
   const refresh = () => { if (!frame) frame = win.requestAnimationFrame(render); };
   const metrics = new ResizeObserver(refresh);
   metrics.observe(scroller);
-  if (scroller.firstElementChild) metrics.observe(scroller.firstElementChild);
+  if (edge !== scroller) metrics.observe(edge);
+  let content: Element | null = null;
+  const watchContent = () => {
+    if (content !== scroller.firstElementChild) {
+      if (content && content !== edge) metrics.unobserve(content);
+      content = scroller.firstElementChild;
+      if (content) metrics.observe(content);
+    }
+    refresh();
+  };
+  watchContent();
+  const changes = new MutationObserver(watchContent);
+  changes.observe(scroller, { childList: true });
+  const ownedHost = scroller.getRootNode();
+  const host = ownedHost instanceof ShadowRoot ? ownedHost.host : scroller.closest('[data-code-paseo-conversation]');
+  const layout = new MutationObserver(refresh);
+  if (paseo && host) {
+    layout.observe(host, { attributes: true, attributeFilter: ['style', 'hidden', 'data-home-suspended', 'data-placement', 'data-collapsed'] });
+    if (host.parentElement) layout.observe(host.parentElement, { attributes: true, attributeFilter: ['style'] });
+  }
   scroller.addEventListener('scroll', () => { reveal(); refresh(); }, { ...options, passive: true });
   win.addEventListener('resize', refresh, options);
-  rail.addEventListener('pointerenter', () => { hovered = true; syncOpacity(); }, options);
-  rail.addEventListener('pointerleave', () => { hovered = false; syncOpacity(); }, options);
+  if (paseo) {
+    win.addEventListener('scroll', refresh, { ...options, passive: true, capture: true });
+    edge.addEventListener('pointermove', event => {
+      const distance = edge.getBoundingClientRect().right - event.clientX;
+      const inside = distance >= 0 && distance <= 12;
+      if (hovered === inside) return;
+      hovered = inside;
+      if (!inside) reveal();
+      else syncOpacity();
+    }, { ...options, passive: true });
+    edge.addEventListener('pointerleave', () => {
+      if (hovered) { hovered = false; reveal(); }
+    }, options);
+    scroller.addEventListener('input', refresh, options);
+  }
+  rail.addEventListener('pointerenter', () => { railHovered = true; syncOpacity(); }, options);
+  rail.addEventListener('pointerleave', () => { railHovered = false; if (paseo) reveal(); else syncOpacity(); }, options);
   rail.addEventListener('wheel', event => {
+    if (onModifiedWheel?.(event)) return;
     event.preventDefault();
     const factor = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? scroller.clientHeight : 1;
     scroller.scrollTop += event.deltaY * factor;
@@ -102,10 +166,17 @@ export function attachVerticalScrollbar(scroller: HTMLElement, pane: 'explorer' 
   return {
     refresh,
     reveal,
-    pause(suspended: boolean) { paused = suspended; refresh(); },
+    pause(suspended: boolean) {
+      if (paused === suspended) return;
+      paused = suspended;
+      if (suspended) rail.hidden = true;
+      refresh();
+    },
     dispose() {
       lifetime.abort();
       metrics.disconnect();
+      changes.disconnect();
+      layout.disconnect();
       win.clearTimeout(timer);
       win.cancelAnimationFrame(frame);
       scroller.removeAttribute('data-code-codex-overlay-scrollbar');

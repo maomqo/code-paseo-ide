@@ -15,7 +15,10 @@ import { disposeQuickTour, openQuickTour } from './quick-tour';
 import { getBootstrapConfig } from "./bridge";
 import { languagePreference } from "./i18n";
 import { prepareStartupTransitionHandoff, getEarlyStartupTransition } from "./startup-transition-plugin";
-import { reconcileApplicationMenu, showFeedbackMenuInTour } from "./application-menu";
+import { reconcileApplicationMenu, reconcilePaseoApplicationMenu, showFeedbackMenuInTour } from "./application-menu";
+import { isPaseoDesktop } from "./adapters/paseo-desktop";
+import { disposePaseoConversationScrollbar, reconcilePaseoDrawer, reconcilePaseoLayout, syncPaseoGridEditorWidth } from "./host/paseo-layout";
+import { PASEO_FILE_LINK_SELECTOR } from "./features/preview/conversation-file-link";
 import { disposeProblemFeedback, openProblemFeedback } from './problem-feedback';
 import { requestApplicationMenu } from './host/bridge/application-menu';
 import { flushRuntimeEvents, openRuntimeInformation, observeCodexRuntime } from "./runtime-information";
@@ -50,7 +53,8 @@ declare const __CODE_CODEX_BUILD_ID__: string;
 
 const UI_VERSION = __CODE_CODEX_VERSION__;
 const UI_BUILD=typeof __CODE_CODEX_BUILD_ID__==='string'&&/^[a-f0-9]{12}$/.test(__CODE_CODEX_BUILD_ID__)?`-b${__CODE_CODEX_BUILD_ID__}`:'';
-export const EXPLORER_TAG = `code-codex-v${UI_VERSION.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}${UI_BUILD}`;
+const paseoHost = isPaseoDesktop();
+export const EXPLORER_TAG = paseoHost ? "code-paseo-explorer" : `code-codex-v${UI_VERSION.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}${UI_BUILD}`;
 const DISMISS_EVENT = "code-codex:dismiss";
 const RESELECTION_LISTENER_STATE = Symbol.for("code-codex:reselection-listener:v1");
 const SHELL_LAYOUT_STYLE_SELECTOR = 'style[data-code-codex-shell-layout="codex-26.715"]';
@@ -95,20 +99,12 @@ ${CURRENT_LAYOUT_EXPLORER_SELECTOR} + * ${MAIN_SURFACE_SELECTOR} ${SPLIT_MAIN_VI
  * outside the flex row that our file tree widens. Shift that header by the
  * measured panel width; the legacy title lives inside main and is untouched. */
 ${IDE_SHELL} {
-  --code-codex-pane-gap: 8px;
-  --code-codex-pane-radius: 10px;
-  --code-codex-topbar-height: 46px;
-  --code-codex-workspace-bg: #f6f9fc;
+  --code-codex-topbar-height: 36px;
   --code-codex-pane-surface: var(--color-surface, #fff);
-  --code-codex-grab-idle: color-mix(in srgb, CanvasText 17%, transparent);
-  --code-codex-grab-active: color-mix(in srgb, CanvasText 47%, transparent);
   --code-codex-scroll-thumb: color-mix(in srgb, CanvasText 31%, transparent);
 }
-${IDE_SHELL}:is([data-theme="dark"], .dark, .electron-dark) {
-  --code-codex-workspace-bg: #181b1f;
-}
 ${IDE_SHELL} ${IDE_WORKSPACE_ROW} {
-  background-color: var(--code-codex-workspace-bg);
+  background-color: var(--colors-surface0, var(--code-codex-pane-surface));
 }
 ${IDE_SHELL} ${IDE_WORKSPACE_ROW} > ${NATIVE_WORKSPACE_BACKING_SELECTOR} {
   display: none;
@@ -121,7 +117,7 @@ ${IDE_SHELL} ${MAIN_SURFACE_SELECTOR} {
   border-inline-start: 0;
 }
 ${IDE_SHELL} ${MAIN_SURFACE_SELECTOR} [data-app-shell-workspace-layout] {
-  border-radius: 0 0 var(--code-codex-pane-radius) var(--code-codex-pane-radius) !important;
+  border-radius: 0 !important;
   background-color: var(--code-codex-pane-surface);
   border: 0;
 }
@@ -133,12 +129,11 @@ ${IDE_SHELL} ${NATIVE_FIXED_TITLEBAR_SELECTOR}:not([data-app-shell-active-page="
   box-sizing: border-box;
   background-color: var(--code-codex-pane-surface);
   border: 0;
-  border-radius: var(--code-codex-pane-radius) var(--code-codex-pane-radius) 0 0;
+  border-radius: 0 !important;
   container-type: inline-size;
 }
 ${IDE_SHELL} ${MAIN_SURFACE_SELECTOR} :has(> [data-editor-column]:not([data-home-suspended])) > [data-editor-column] {
   margin-block-start: calc(-1 * var(--app-shell-header-height, 0px));
-  margin-inline-end: var(--code-codex-pane-gap);
 }
 ${IDE_SHELL} ${NATIVE_FIXED_TITLEBAR_SELECTOR} > [data-app-shell-header-slot="start"] {
   flex: 1 1 auto;
@@ -172,7 +167,6 @@ ${IDE_SHELL} ${NATIVE_FIXED_TITLEBAR_SELECTOR} :is([data-code-codex-plus-badge],
 /* The injected tree fills the workspace; the native content owns its inset. */
 ${CURRENT_LAYOUT_EXPLORER_SELECTOR} {
   height: 100% !important;
-  margin-inline-end: var(--code-codex-pane-gap, 8px);
   min-height: 0;
 }
 
@@ -531,7 +525,7 @@ function stableInlineMount(mainSurface: HTMLElement | null): MountPoint | null {
 }
 
 function canShowExplorer(): boolean {
-  return isWorkspaceDestination() && !isNativeDotView();
+  return paseoHost || (isWorkspaceDestination() && !isNativeDotView());
 }
 
 function chooseMount(): MountPoint | null {
@@ -584,6 +578,7 @@ function reconcileTitlebarContent(): void {
 }
 
 function updateCurrentLayoutHeader(explorer: CodeCodexElement): void {
+  if (paseoHost) return;
   const main = qualifiedMainSurface();
   if (!explorer.isConnected || explorer.hasAttribute("data-home-view-hidden") || !main) return;
   const editor = main.querySelector('[data-editor-column]:not([data-home-suspended])');
@@ -681,7 +676,7 @@ function installGlowHorizonBackgroundStyle(): void {
 }
 
 function revealExplorer(): CodeCodexElement | null {
-  if (isNativeDotView()) return null;
+  if (!paseoHost && isNativeDotView()) return null;
   if (sessionDismissed()) clearExplorerDismissalForSession();
   remountEnabled = true;
   installRemountObserver();
@@ -730,7 +725,8 @@ const applicationMenuActions = {
   },
   isExplorerVisible: () => {
     const explorer = document.querySelector<CodeCodexElement>(EXPLORER_TAG);
-    return !sessionDismissed() && Boolean(explorer?.isConnected && !explorer.hasAttribute("data-home-view-hidden") && explorer.dataset.collapsed !== "true");
+    return !sessionDismissed() && Boolean(explorer?.isConnected && !explorer.hasAttribute("data-home-view-hidden") &&
+      explorer.dataset.collapsed !== "true" && explorer.dataset.paseoSuppressed !== "true");
   },
   toggleExplorer: () => {
     runtimeEvent("renderer", "file tree", "toggle requested");
@@ -739,7 +735,7 @@ const applicationMenuActions = {
     if (sessionDismissed() || !explorer?.isConnected) {
       revealExplorer();
     } else {
-      explorer.collapse(explorer.dataset.collapsed !== "true");
+      explorer.collapse(explorer.dataset.collapsed !== "true" && explorer.dataset.paseoSuppressed !== "true");
     }
   },
   openPreviewMarket: () => {
@@ -759,6 +755,7 @@ const applicationMenuActions = {
 };
 
 export function injectExplorer(): CodeCodexElement | null {
+  if (paseoHost) return injectPaseoExplorer();
   nativePaintTargets.update();
   if (document.body) observeCodexRuntime();
   reconcileLoginBackground();
@@ -821,7 +818,71 @@ export function injectExplorer(): CodeCodexElement | null {
   return explorer;
 }
 
+const PASEO_AUTO_FOLD_KEY = "code-paseo:auto-fold-native-explorer";
+let paseoAutoFold = true;
+try { if (paseoHost) paseoAutoFold = localStorage.getItem(PASEO_AUTO_FOLD_KEY) !== "false"; }
+catch { /* The preference can still be changed for this window. */ }
+let paseoTreeInline: boolean | undefined;
+
+function injectPaseoExplorer(): CodeCodexElement | null {
+  if (!document.body) return null;
+  const bootstrap = getBootstrapConfig();
+  const mount = reconcilePaseoLayout(document, bootstrap.forceDrawer === true);
+  const parent = mount.treeInline && mount.row ? mount.row : document.body;
+  const before = parent === mount.row ? mount.conversation ?? null : null;
+  const placement = parent === document.body ? "drawer" : "inline";
+  const strategy = placement === "inline" ? "paseo:workspace-row" : "paseo:safe-drawer";
+  let explorer = document.querySelector<CodeCodexElement>(EXPLORER_TAG);
+  if (!explorer) {
+    if (!customElements.get(EXPLORER_TAG)) customElements.define(EXPLORER_TAG, CodeCodexElement);
+    explorer = document.createElement(EXPLORER_TAG) as CodeCodexElement;
+    explorer.dataset.codeCodexOwned = "true";
+    explorer.dataset.placement = placement;
+    explorer.dataset.mountStrategy = strategy;
+    explorer.reconnectNative(bootstrap);
+    explorer.setPaseoDrawerSuppressed(!mount.treeInline);
+    parent.insertBefore(explorer, before);
+    window.dispatchEvent(new Event(UPDATE_MOUNT_READY));
+  } else {
+    if (mount.treeInline !== paseoTreeInline) explorer.setPaseoDrawerSuppressed(!mount.treeInline);
+    const editor = before?.previousElementSibling;
+    const anchor = editor?.localName === "code-paseo-main-preview" ? editor : before;
+    explorer.reconcileMount(parent, anchor, placement, strategy);
+  }
+  paseoTreeInline = mount.treeInline;
+  explorer.reconcileMainPreview(mount.conversation ?? document.body);
+  if (mount.workspaceGrid) syncPaseoGridEditorWidth(mount.workspaceGrid);
+  if (mount.conversation) explorer.markPaseoConversationLinks(mount.conversation);
+  const active = explorer;
+  reconcilePaseoApplicationMenu(document, mount.titleGroup, mount.top, {
+    treeVisible: applicationMenuActions.isExplorerVisible,
+    toggleTree: applicationMenuActions.toggleExplorer,
+    openMarket: applicationMenuActions.openPreviewMarket,
+    gitHistoryState: () => active.paseoGitHistoryState(),
+    toggleGitHistory: () => { revealExplorer()?.togglePaseoGitHistory(); },
+    diskMode: () => active.paseoDiskMode,
+    toggleDiskMode: () => { revealExplorer()?.togglePaseoDiskMode(); },
+    autoFold: () => paseoAutoFold,
+    toggleAutoFold: () => {
+      paseoAutoFold = !paseoAutoFold;
+      try { localStorage.setItem(PASEO_AUTO_FOLD_KEY, String(paseoAutoFold)); } catch { /* Window preference remains active. */ }
+      scheduleMountReconciliation();
+    },
+    diagnostics: applicationMenuActions.openRuntimeInformation,
+    restart: async () => {
+      const result = await applicationMenuActions.restartCodeCodex();
+      if (result?.scheduled !== true || typeof result.confirmation !== "string" || !result.confirmation) {
+        throw new Error("Paseo IDE restart was not scheduled.");
+      }
+      await applicationMenuActions.confirmRestartCodeCodex(result.confirmation);
+    },
+  });
+  reconcilePaseoDrawer(document, paseoAutoFold && applicationMenuActions.isExplorerVisible());
+  return explorer;
+}
+
 function retireRemountObserver(): void {
+  if (paseoHost) disposePaseoConversationScrollbar();
   reconcileCurrentLayoutHeader(null, "");
   remountObserver?.disconnect();
   remountObserver = undefined;
@@ -910,6 +971,39 @@ function scheduleMountReconciliation(): void {
 
 function installRemountObserver(): void {
   if (remountObserver || !document.documentElement || !remountEnabled) return;
+  if (paseoHost) {
+    const lifetime = new AbortController();
+    const request = scheduleMountReconciliation;
+    const { signal } = lifetime;
+    const observer = new MutationObserver(records => {
+      for (const { attributeName, target } of records) {
+        if (attributeName === "style" && target instanceof HTMLElement && target.localName === "code-paseo-main-preview") {
+          syncPaseoGridEditorWidth(target.parentElement);
+        }
+      }
+      if (records.some(record => {
+        const target = record.target as HTMLElement;
+        if (record.attributeName === "style" && target !== document.documentElement) return false;
+        if (target.matches?.('[data-code-codex-owned]')) return record.attributeName === "data-collapsed" || record.attributeName === "data-paseo-suppressed";
+        if (target.closest?.('[data-paseo-ide-controls], [data-paseo-ide-popup]')) return false;
+        if (record.type === "childList" && target.closest?.('[data-testid="agent-chat-scroll"]')) {
+          return Array.from(record.addedNodes).some(node => node instanceof Element &&
+            (node.matches(PASEO_FILE_LINK_SELECTOR) || node.querySelector(PASEO_FILE_LINK_SELECTOR)));
+        }
+        return true;
+      })) request();
+    });
+    observer.observe(document.documentElement, {
+      subtree: true, childList: true, attributes: true,
+      attributeFilter: ["class", "style", "hidden", "aria-hidden", "aria-expanded", "aria-pressed", "data-testid", "data-collapsed", "data-paseo-suppressed", "href"],
+    });
+    window.addEventListener("resize", request, { signal });
+    window.addEventListener("popstate", request, { signal });
+    window.addEventListener("code-codex:route", request, { signal });
+    window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", request, { signal });
+    remountObserver = { disconnect: () => { observer.disconnect(); lifetime.abort(); } };
+    return;
+  }
   remountObserver = observeNativeStructure(scheduleMountReconciliation);
   if (!dismissListenerInstalled) {
     dismissListenerInstalled = true;
@@ -919,6 +1013,17 @@ function installRemountObserver(): void {
 
 export function installInjector(): void {
   if (!claimRuntimeOwnership()) return;
+  if (paseoHost) {
+    window.__codeCodexInject = injectExplorer;
+    const start = () => {
+      removeSupersededExplorers();
+      injectExplorer();
+      installRemountObserver();
+    };
+    if (document.body) start();
+    else document.addEventListener("DOMContentLoaded", start, { once: true });
+    return;
+  }
   disposeWelcome();
   disposeQuickTour();
   disposeProblemFeedback();
@@ -950,4 +1055,4 @@ export function installInjector(): void {
   else document.addEventListener("DOMContentLoaded", start, { once: true });
 }
 
-void installOfficialUpdateHandoff(()=>requestApplicationMenu('explorer.official.update.prepare')).catch(error=>recordCaughtRuntimeError('official update handoff',error));
+if (!paseoHost) void installOfficialUpdateHandoff(()=>requestApplicationMenu('explorer.official.update.prepare')).catch(error=>recordCaughtRuntimeError('official update handoff',error));

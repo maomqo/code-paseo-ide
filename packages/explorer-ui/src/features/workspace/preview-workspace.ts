@@ -15,6 +15,7 @@ import { readLocalFile } from '../preview/local-file';
 import { callLocalDisk } from '../preview/local-disk';
 import { diskLineChanges } from '../preview/disk-line-changes';
 import { previewText } from '../preview/responses';
+import { isPaseoDesktop } from '../../adapters/paseo-desktop';
 export interface PreviewWorkspaceControllerPorts {
  readonly element:HTMLElement;
  readonly collapse:(collapsed?:boolean)=>void;
@@ -176,13 +177,13 @@ openPreviewTab(row: FlatTreeRow): void {
             return;
         }
         const root = this.host.context.rootPath;
-        if (window.__codeCodexLocalDiskV1 && /^[a-z]:[\\/]/i.test(root)) {
+        if (!isPaseoDesktop() && window.__codeCodexLocalDiskV1 && /^[a-z]:[\\/]/i.test(root)) {
             this.openLocalFile({ name: node.name, diskPath: `${root.replace(/[\\/]+$/, '')}\\${node.relativePath.replaceAll('/', '\\')}` });
             return;
         }
         this.openPreviewPath(node.relativePath, node.name);
     }
-openPreviewPath(relativePath: string, name: string): void {
+openPreviewPath(relativePath: string, name: string, line?: number): void {
         if ((this.host.state !== "ready" && this.host.state !== "empty") ||
             !this.host.context ||
             !this.host.bridge?.available ||
@@ -211,6 +212,7 @@ openPreviewPath(relativePath: string, name: string): void {
             };
             this.tabStore.append(tab);
         }
+        if (line !== undefined) tab.requestedLine = line;
         this.activePreviewPath = tab.path;
         if (tab.dirty || tab.view.kind === "error" || tab.revision === 0)
             this.schedulePreview(tab);
@@ -317,7 +319,7 @@ schedulePreview(tab: PreviewTab, delay = PREVIEW_SELECTION_DELAY_MS): void {
         const view = this.previewView(tab, preview);
         if (tab.diskChangeBase === undefined || preview.kind !== 'text' || preview.truncated ||
             (view.kind !== 'text' && view.kind !== 'empty')) return view;
-        return { ...view, diskChanges: diskLineChanges(tab.diskChangeBase, preview.text) };
+        return { ...view, diskChangeBase: tab.diskChangeBase, diskChanges: diskLineChanges(tab.diskChangeBase, preview.text) };
     }
 
     private reserveTab(): boolean {
@@ -373,6 +375,9 @@ previewView(tab: PreviewTab, preview: NormalizedPreview): MainPreviewFileView {
             ...(preview.version === undefined ? {} : { version: preview.version }),
             ...(preview.lineEnding === undefined ? {} : { lineEnding: preview.lineEnding }),
         };
+        const diskChanges = tab.diskChangeBase !== undefined && !preview.truncated
+            ? { diskChangeBase: tab.diskChangeBase, diskChanges: diskLineChanges(tab.diskChangeBase, preview.text) }
+            : {};
         return preview.text
             ? {
                 kind: "text",
@@ -382,13 +387,16 @@ previewView(tab: PreviewTab, preview: NormalizedPreview): MainPreviewFileView {
                 sizeBytes: preview.sizeBytes,
                 truncated: preview.truncated,
                 ...editability,
+                ...diskChanges,
             }
-            : { kind: "empty", path: tab.path, name: tab.name, sizeBytes: preview.sizeBytes, ...editability };
+            : { kind: "empty", path: tab.path, name: tab.name, sizeBytes: preview.sizeBytes, ...editability, ...diskChanges };
     }
 markPreviewModified(path: string): void {
         const tab = this.previewTabs.find((candidate) => candidate.path === path);
         if (!tab)
             return;
+        if (isPaseoDesktop() && (tab.view.kind === "text" || tab.view.kind === "empty") &&
+            !(tab.view.kind === "text" && tab.view.truncated)) tab.diskChangeBase ??= tab.view.kind === "text" ? tab.view.text : "";
         if (this.host.editSaving && this.host.editingPath === path) {
             tab.modifiedDuringSave = true;
             tab.dirty = true;
@@ -436,7 +444,7 @@ closePreviewTab(path: string, announce = true): void {
             this.syncMainPreview();
             if (activatedTab?.localFile && 'diskPath' in activatedTab.localFile) this.host.startEditing?.(activatedTab);
         }
-        if (!this.previewTabs.length)
+        if (!this.previewTabs.length && !isPaseoDesktop())
             this.host.detachMainPreview(false);
         this.host.renderVisible();
         if (announce)
@@ -464,7 +472,7 @@ purgePreviewTabs(renderRows = true, preserveLocal = false): void {
         this.tabStore.clear();
         this.activePreviewPath = null;
         this.syncMainPreview();
-        this.host.detachMainPreview(false);
+        if (!isPaseoDesktop()) this.host.detachMainPreview(false);
         if (renderRows)
             this.host.renderVisible();
     }
@@ -476,6 +484,7 @@ syncMainPreview(): void {
                 path: this.host.editingPath,
                 draft: this.host.editDraft,
                 saving: this.host.editSaving,
+                dirty: this.host.hasDraft(this.host.editingPath),
                 ...(this.host.editError === undefined ? {} : { error: this.host.editError }),
             }
             : undefined;
@@ -483,8 +492,20 @@ syncMainPreview(): void {
             activePath: this.activePreviewPath,
             tabs: this.previewTabs.map((tab) => tab.view),
             enabledPreviewers: [...this.host.enabledPreviewers],
+            ...(isPaseoDesktop() && {
+                dirtyPaths: this.previewTabs.filter(tab => this.host.hasDraft(tab.path)).map(tab => tab.path),
+                diskPaths: Object.fromEntries(this.previewTabs.flatMap(tab => {
+                    if (tab.localFile && "diskPath" in tab.localFile) return [[tab.path, tab.localFile.diskPath]];
+                    const root = this.host.context?.rootPath;
+                    const path = tab.view.kind === "git-diff" ? tab.view.sourcePath : tab.path;
+                    return !tab.localFile && root && !path.includes("://")
+                        ? [[tab.path, root.replace(/[\\/]+$/, '') + '\\' + path.replaceAll('/', '\\')]] : [];
+                })),
+            }),
             ...(editor ? { editor } : {}),
         });
+        const activeTab = this.previewTabs.find(tab => tab.path === this.activePreviewPath);
+        if (activeTab) this.revealRequestedLine(activeTab);
         this.host.syncEditModeButton();
     }
 releaseInactiveMediaPreviews(): void {

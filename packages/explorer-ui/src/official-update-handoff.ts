@@ -1,6 +1,6 @@
 import {wrapOfficialUpdateService,type Services} from './official-update-service';
 import {loadHostNamespace} from '../../../resources/account-host-capabilities.js';
-import {findCodexNumberedRuntimes,findCodexAppInitialModules,isCodexRpcNamespace} from './host/appearance/theme-probe';
+import {findCodexNumberedRuntimes,findCodexAppInitialModules,isCodexRpcNamespace} from './host/appearance/appearance-actions';
 import {runtimeEvent} from './runtime-events';
 const key=Symbol.for('code-codex:official-update-handoff:v1');
 export async function installOfficialUpdateHandoff(prepare:()=>Promise<unknown>):Promise<void>{

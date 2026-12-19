@@ -6,6 +6,8 @@ import { redactRuntimeText, redactRuntimeValue } from "./runtime-redaction";
 import { isWorkspaceDestination, NATIVE_NAV } from "./host/sidebar-navigation";
 import { isNativeLoginView } from "./native-login";
 import {observeNativeStructure} from './native-structure-changes';
+import { isPaseoDesktop } from "./adapters/paseo-desktop";
+import { paseoPalette } from "./components/styles/paseo-palette";
 
 type Request = <T>(method: string, params?: Record<string, unknown>) => Promise<T>;
 interface Run { id: string; bytes: number; current: boolean; }
@@ -137,19 +139,57 @@ export function observePluginControls(root: ShadowRoot): void {
 }
 
 export async function openRuntimeInformation(): Promise<void> {
+  const paseoTheme = isPaseoDesktop() ? (await import("./host/appearance/theme-probe")).paseoTheme : undefined;
   if (dialog?.isConnected) { if (!dialog.open) dialog.showModal(); return; }
   const host = document.createElement("dialog"); dialog = host;
   host.dataset.codeCodexRuntimeInformation = "";
   if (!document.querySelector("style[data-code-codex-runtime-style]")) {
     const style = document.createElement("style");style.dataset.codeCodexRuntimeStyle="";
-    style.textContent='dialog[data-code-codex-runtime-information]{box-sizing:border-box;width:min(1000px,calc(100vw - 40px));height:min(760px,calc(100vh - 40px));padding:0;border:1px solid #8885;border-radius:14px;background:var(--surface-primary,#fafafa);color:var(--text-default,#222);box-shadow:0 24px 80px #0005}dialog[data-code-codex-runtime-information]::backdrop{background:#0005}@media(prefers-color-scheme:dark){dialog[data-code-codex-runtime-information]{background:var(--surface-primary,#202020);color:var(--text-default,#eee)}}';
+    style.textContent = `
+      dialog[data-code-codex-runtime-information]{box-sizing:border-box;width:min(1000px,calc(100vw - 40px));height:min(760px,calc(100vh - 40px));padding:0;border:1px solid #8885;border-radius:14px;background:var(--surface-primary,#fafafa);color:var(--text-default,#222);box-shadow:0 24px 80px #0005}
+      dialog[data-code-codex-runtime-information]::backdrop{background:#0005}
+      @media(prefers-color-scheme:dark){dialog[data-code-codex-runtime-information]{background:var(--surface-primary,#202020);color:var(--text-default,#eee)}}
+      dialog[data-code-codex-runtime-information][data-paseo-theme]{background:var(--cle-paper-raised);color:var(--cle-ink);border-color:var(--cle-rule-strong)}
+    `;
     document.head.append(style);
+  }
+  let stopTheme = () => {};
+  if (paseoTheme) {
+    const preference = window.matchMedia("(prefers-color-scheme: dark)");
+    const applyTheme = () => {
+      const theme = paseoTheme();
+      host.dataset.paseoTheme = theme;
+      host.style.cssText = `${paseoPalette(theme)} color-scheme: ${theme};`;
+    };
+    applyTheme();
+    const observer = new MutationObserver(applyTheme);
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "data-theme", "style"] });
+    preference.addEventListener("change", applyTheme);
+    stopTheme = () => {
+      observer.disconnect();
+      preference.removeEventListener("change", applyTheme);
+    };
   }
   const content = document.createElement("div");host.append(content);
   const shadow = content.attachShadow({mode:"open"});
   shadow.innerHTML = `<style>
     :host{display:block;box-sizing:border-box;width:100%;height:100%;font:13px/1.5 system-ui;color:inherit;background:transparent}
-    :host::backdrop{background:#0005}*{box-sizing:border-box}section{height:100%;display:flex;flex-direction:column}header{padding:18px 20px;border-bottom:1px solid #8883;display:flex;justify-content:space-between;align-items:center}h2{margin:0;font-size:18px}button,select,input{font:inherit;color:inherit;border:1px solid #8885;border-radius:7px;background:transparent;padding:7px 10px}button{cursor:pointer}button:hover{background:#8882}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid #408cda;outline-offset:2px}.tools{display:flex;gap:8px;padding:12px 20px;flex-wrap:wrap}input{flex:1;min-width:140px}select{max-width:100%}.summary{padding:0 20px 12px;color:var(--text-secondary,#777)}.events{flex:1;overflow:auto;padding:0 20px 20px}.event{display:grid;grid-template-columns:85px 130px 1fr;gap:12px;padding:10px 0;border-bottom:1px solid #8882}.time{font:12px/1.5 ui-monospace,monospace;color:var(--text-secondary,#777)}.source{color:var(--text-secondary,#777);overflow-wrap:anywhere}strong{font-weight:600}.detail{margin-top:3px;white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.5 ui-monospace,monospace}.failed{color:#d45252}footer{padding:10px 20px;border-top:1px solid #8883;color:var(--text-secondary,#777)}@media(prefers-color-scheme:dark){:host{background:var(--surface-primary,#202020);color:var(--text-default,#eee)}}@media(max-width:600px){.event{grid-template-columns:72px 1fr}.source{grid-column:2}.body{grid-column:1/-1}}
+    *{box-sizing:border-box}section{height:100%;display:flex;flex-direction:column}
+    header{padding:18px 20px;border-bottom:1px solid var(--cle-rule-strong,#8883);display:flex;justify-content:space-between;align-items:center}
+    h2{margin:0;font-size:18px}
+    button,select,input{font:inherit;color:inherit;border:1px solid var(--cle-rule-strong,#8885);border-radius:7px;background:transparent;padding:7px 10px}
+    button{cursor:pointer}button:hover{background:var(--cle-hover,#8882)}
+    button:focus-visible,input:focus-visible,select:focus-visible,.events:focus-visible{outline:2px solid var(--cle-focus,Highlight);outline-offset:2px}
+    .events:focus-visible{outline-offset:-2px}
+    .tools{display:flex;gap:8px;padding:12px 20px;flex-wrap:wrap}input{flex:1;min-width:140px}select{max-width:100%}
+    option{background:var(--cle-paper-raised,Canvas);color:var(--cle-ink,CanvasText)}
+    .summary,.time,.source,footer{color:var(--cle-muted,var(--text-secondary,#777))}
+    .summary{padding:0 20px 12px}.events{flex:1;overflow:auto;padding:0 20px 20px}
+    .event{display:grid;grid-template-columns:85px 130px 1fr;gap:12px;padding:10px 0;border-bottom:1px solid var(--cle-rule,#8882)}
+    .time{font:12px/1.5 ui-monospace,monospace}.source{overflow-wrap:anywhere}strong{font-weight:600}
+    .detail{margin-top:3px;white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.5 ui-monospace,monospace}
+    .failed{color:var(--cle-deleted,#d45252)}footer{padding:10px 20px;border-top:1px solid var(--cle-rule-strong,#8883)}
+    @media(max-width:600px){.event{grid-template-columns:72px 1fr}.source{grid-column:2}.body{grid-column:1/-1}}
     </style><section><header><h2>Runtime Information</h2><button class="close" aria-label="Close runtime information">✕</button></header><div class="tools"><select aria-label="Run"></select><input type="search" placeholder="Filter events" aria-label="Filter events"><button class="refresh">Refresh</button><button class="checks">Run Checks</button><button class="copy">Copy Details</button><button class="export">Export</button></div><div class="summary" role="status">Loading…</div><div class="events" tabindex="0" aria-label="Runtime events"></div><footer><button class="older">Load Older Events</button> Latest 10 runs · Maximum 5 MB per run · Oldest events are removed when the limit is reached.</footer></section>`;
   const languageCleanup=localizeOwnedUi(shadow);
   document.body.append(host); host.showModal();
@@ -217,7 +257,14 @@ export async function openRuntimeInformation(): Promise<void> {
     } catch(error) { text="";events=[];select.replaceChildren();container.replaceChildren();summary.textContent=error instanceof Error ? redactRuntimeText(error.message) : "Could not list runtime logs."; }
   };
   shadow.querySelector(".close")!.addEventListener("click",()=>host.close());
-  host.addEventListener("close",()=>{languageCleanup();languageSubscription();host.remove();dialog=undefined;clearInterval(refreshTimer);});
+  host.addEventListener("close", () => {
+    stopTheme();
+    languageCleanup();
+    languageSubscription();
+    host.remove();
+    dialog = undefined;
+    clearInterval(refreshTimer);
+  });
   select.addEventListener("change",()=>{visibleLimit=500;void load();}); filter.addEventListener("input",()=>{visibleLimit=500;render();});
   older.addEventListener("click",()=>{const height=container.scrollHeight,top=container.scrollTop;visibleLimit+=500;render();container.scrollTop=top+container.scrollHeight-height;});
   shadow.querySelector(".refresh")!.addEventListener("click",()=>void refresh());

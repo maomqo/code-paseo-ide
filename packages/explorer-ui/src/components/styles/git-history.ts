@@ -1,15 +1,11 @@
 import {nativeMenuCheckMask} from '../menu-check';
-export const style6 = String.raw`  .git-history-extension .preview-extension-icon {
-    color: var(--cle-added);
-    background: color-mix(in srgb, var(--cle-added) 9%, var(--cle-paper));
-    border-color: color-mix(in srgb, var(--cle-added) 22%, var(--cle-rule));
-  }
+export const style6 = String.raw`
   .git-history-panel {
     position: relative;
     z-index: 2;
     grid-row: 4;
     display: grid;
-    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-rows: 30px minmax(0, 1fr);
     min-width: 0;
     min-height: 0;
     overflow: hidden;
@@ -17,11 +13,11 @@ export const style6 = String.raw`  .git-history-extension .preview-extension-ico
     padding: 0;
     color: var(--cle-ink);
     background: var(--cle-paper);
-    border: 1px solid var(--cle-rule-strong);
-    border-bottom: 0;
-    border-radius: 8px 8px 0 0;
-    box-shadow: 0 -8px 20px rgba(12, 18, 28, .06);
-    font-size: 13px;
+    border: 0;
+    border-top: 1px solid var(--cle-rule);
+    border-radius: 0;
+    box-shadow: none;
+    font-size: 11.5px;
     line-height: 1.45;
     animation: cle-git-panel-in 150ms cubic-bezier(.2, .8, .2, 1) both;
     app-region: no-drag;
@@ -29,13 +25,10 @@ export const style6 = String.raw`  .git-history-extension .preview-extension-ico
   }
   .git-history-panel[hidden] { display: none; }
   .git-history-resize-handle {
-    position: relative;
-    z-index: 1;
-    display: flex;
-    flex: 1 1 auto;
-    align-items: center;
-    align-self: stretch;
-    min-width: 0;
+    position: absolute;
+    inset: 0 0 auto;
+    height: 5px;
+    z-index: 2;
     cursor: ns-resize;
     touch-action: none;
   }
@@ -47,7 +40,7 @@ export const style6 = String.raw`  .git-history-extension .preview-extension-ico
     z-index: 1;
     display: flex;
     gap: 3px;
-    background: color-mix(in srgb, var(--cle-subtle) 60%, var(--cle-paper));
+    background: var(--cle-paper);
   }
   .git-history-toolbar-actions button {
     display: grid;
@@ -77,16 +70,15 @@ export const style6 = String.raw`  .git-history-extension .preview-extension-ico
     position: relative;
     display: flex;
     align-items: center;
-    min-height: 28px;
-    padding: 1px 91px 1px 11px;
-    background: color-mix(in srgb, var(--cle-subtle) 60%, transparent);
+    height: 30px;
+    padding: 0 86px 0 0;
+    background: var(--cle-paper);
     border-bottom: 1px solid var(--cle-rule);
-    border-radius: 8px 8px 0 0;
   }
   .git-history-branch {
     min-width: 0;
     overflow: hidden;
-    font: 650 13px/18px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font: 500 11.5px/18px var(--paseo-ui-font, system-ui, sans-serif);
     text-overflow: ellipsis;
     white-space: nowrap;
   }
@@ -131,7 +123,7 @@ export const style6 = String.raw`  .git-history-extension .preview-extension-ico
     width: 7px;
     height: 7px;
     background: var(--cle-paper-raised);
-    border: 2px solid var(--cle-added);
+    border: 2px solid var(--cle-signal);
     border-radius: 50%;
     box-sizing: border-box;
   }
@@ -1550,6 +1542,27 @@ export const style6 = String.raw`  .git-history-extension .preview-extension-ico
   :host([data-collapsed="true"]) .frame,
   :host([data-collapsed="true"]) .resize-handle { display: none; }
   :host([data-collapsed="true"]) .collapsed-tab { display: grid; place-items: center; }
+  :host(code-paseo-explorer[data-collapsed="true"]) .collapsed-tab {
+    width: 16px;
+    height: 38px;
+    padding: 0;
+    border-radius: 6px;
+    background: var(--cle-paper);
+    border: 1px solid var(--cle-rule-strong);
+    box-shadow: var(--cle-panel-shadow);
+    color: var(--cle-muted);
+    transition: background 110ms ease, border-color 110ms ease, color 110ms ease;
+  }
+  :host(code-paseo-explorer[data-placement="inline"]) .collapsed-tab {
+    position: static;
+    transform: none;
+  }
+  :host(code-paseo-explorer) .collapsed-tab:hover {
+    background: var(--cle-hover);
+    border-color: var(--cle-rule-focus);
+    color: var(--cle-signal-text);
+  }
+  :host(code-paseo-explorer) .collapsed-tab svg { stroke-width: 1.8; }
 
   .sr-only {
     position: absolute;
@@ -2217,4 +2230,12 @@ export const style6 = String.raw`  .git-history-extension .preview-extension-ico
     from { opacity: 0; transform: translateY(3px) scale(.99); }
     to { opacity: 1; transform: translateY(0) scale(1); }
   }
+  .git-history-panel[data-collapsed="true"] { grid-template-rows: 30px; }
+  .git-history-panel[data-collapsed="true"] :is(.git-history-body, .git-history-toolbar-actions, .git-history-resize-handle) { display: none; }
+  .git-history-panel[data-collapsed="true"] .git-history-toolbar { padding: 0; border-bottom: 0; }
+  .git-history-toggle { display: flex; align-items: center; width: 100%; height: 100%; gap: 6px; min-width: 0; padding: 0 8px; background: transparent; border: 0; color: var(--cle-muted); cursor: pointer; }
+  .git-history-toggle:hover { background: var(--cle-hover); color: var(--cle-ink); }
+  .git-history-toggle svg { width: 14px; height: 14px; flex: none; stroke: currentColor; stroke-width: 1.5; fill: none; }
+  .git-history-chevron { margin-left: auto; }
+  .git-history-panel[data-collapsed="true"] .git-history-chevron { transform: rotate(180deg); }
 `;

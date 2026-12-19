@@ -67,18 +67,21 @@ export function gitHistoryCardMarkup(): string {
 
 export function gitHistoryPanelMarkup(): string {
   return `
-    <section class="git-history-panel" id="cle-git-history" role="region" aria-label="Git History" hidden>
+    <section class="git-history-panel" id="cle-git-history" role="region" aria-label="Git History" data-collapsed="true" hidden>
       <div class="git-history-toolbar">
-        <div class="git-history-resize-handle" role="separator" aria-label="Resize Git History panel" aria-orientation="horizontal" aria-valuemin="120" tabindex="0">
+        <div class="git-history-resize-handle" role="separator" aria-label="Resize Git History panel" aria-orientation="horizontal" aria-valuemin="100" tabindex="0"></div>
+        <button class="git-history-toggle" type="button" aria-expanded="false" aria-controls="cle-git-history-body" title="Git History">
+          <svg class="git-history-branch-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="7" cy="5" r="2"/><circle cx="7" cy="19" r="2"/><circle cx="17" cy="6" r="2"/><path d="M7 7v10m0-3c6 0 10-2 10-6"/></svg>
           <span class="git-history-branch">Repository</span>
-        </div>
+          <svg class="git-history-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        </button>
         <div class="git-history-toolbar-actions">
           <button class="git-history-refresh" type="button" title="Refresh history" aria-label="Refresh Git history">${icons.refresh}</button>
           <button class="git-history-back" type="button" title="Back to history" aria-label="Back to Git history" hidden>${icons.collapse}</button>
           <button class="git-history-close" type="button" title="Close Git history" aria-label="Close Git history">${icons.close}</button>
         </div>
       </div>
-      <div class="git-history-body">
+      <div class="git-history-body" id="cle-git-history-body">
         <section class="git-history-list-view">
           <div class="git-history-state" role="status">Open Git History to load commits.</div>
           <div class="git-history-list" role="list"></div>

@@ -52,7 +52,7 @@ export const CONTEXT_MENU_WIDTH=208;
 export const CONTEXT_MENU_MARGIN=6;
 
 
-export const CONTEXT_MENU_ITEM_HEIGHT=30;
+export const CONTEXT_MENU_ITEM_HEIGHT=28;
 
 
 export const CONTEXT_DIALOG_HEIGHT=164;
@@ -88,7 +88,7 @@ export const MAX_EXTERNAL_IMPORT_FILE_BYTES=512*1024*1024;
 export const MAX_EXTERNAL_IMPORT_TOTAL_BYTES=1024*1024*1024;
 
 
-export const DEFAULT_SETTINGS: ExplorerSettings={ width: 260,collapsed: false,showHidden: true,showIgnored: true };
+export const DEFAULT_SETTINGS: ExplorerSettings={ width: 256,collapsed: false,showHidden: true,showIgnored: true };
 
 
 export const SETTINGS_KEY="code-codex:ui-settings:v1";

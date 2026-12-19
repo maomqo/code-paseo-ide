@@ -23,7 +23,7 @@ export interface PreviewRequestsControllerPorts {
   readonly dismissed: boolean;
   readonly previewSessionRevision: number;
   readonly mainPreview: CodeCodexMainPreviewElement|undefined;
-  readonly mainPreviewSurface: HTMLElement|undefined;
+  readonly mainPreviewParent: HTMLElement|undefined;
 }
 export class PreviewRequestsController {
   constructor(private readonly host: PreviewRequestsControllerPorts) { }
@@ -215,6 +215,6 @@ export class PreviewRequestsController {
       this.host.previewTabs.includes(tab)&&
       this.host.mainPreview===mainPreview&&
       mainPreview.isConnected&&
-      mainPreview.parentElement===this.host.mainPreviewSurface;
+      mainPreview.parentElement===this.host.mainPreviewParent;
   }
 }

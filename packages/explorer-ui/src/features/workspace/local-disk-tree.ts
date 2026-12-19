@@ -2,19 +2,29 @@ import { paneFileIcon, paneIcons } from '../../pane-icons';
 import { getFileIcon } from '../../icons';
 import { parameterLanguage } from '../../i18n';
 import { callLocalDisk, type DiskEntry } from '../preview/local-disk';
+import { PaseoDiskAddress } from './paseo-disk-address';
+
+const diskPathKey = (path: string) => path.replaceAll('/', '\\').replace(/\\+$/, '').toLowerCase();
 
 export class LocalDiskTree {
   readonly root: HTMLDetailsElement;
   readonly rows: HTMLElement;
   readonly #label: HTMLElement;
+  readonly editableAddress: PaseoDiskAddress | undefined;
   #current: HTMLDetailsElement;
+  #selected: HTMLElement | undefined;
   #generation = 0;
+  #location = 0;
+  #refresh: Promise<void> | undefined;
+  readonly #folderLoads = new WeakMap<HTMLElement, Promise<void>>();
 
   constructor(
     private readonly host: HTMLElement,
     private readonly address: HTMLElement,
     private readonly openFile: (entry: DiskEntry) => void,
     private readonly showError: (message: string) => void,
+    private readonly draggable = false,
+    navigate?: (folder: string, file?: DiskEntry) => void,
   ) {
     const document = host.ownerDocument;
     this.root = document.createElement('details');
@@ -25,8 +35,9 @@ export class LocalDiskTree {
     this.rows = document.createElement('div');
     this.root.append(label, this.rows);
     host.append(this.root);
+    if (navigate) this.editableAddress = new PaseoDiskAddress(address, navigate);
     this.localize();
-    label.addEventListener('click', () => this.select(this.root));
+    label.addEventListener('click', () => this.selectFromInput(this.root));
     this.root.addEventListener('toggle', () => {
       if (this.root.open && !this.rows.childNodes.length) void this.refresh();
     });
@@ -43,23 +54,75 @@ export class LocalDiskTree {
   }
 
   focus(): void {
-    this.#label.focus();
+    (this.#selected?.checkVisibility() ? this.#selected : this.#label).focus();
   }
 
   localize(): void {
     const chinese = parameterLanguage() === 'zh';
     this.#label.replaceChildren(this.icon(paneIcons.computer), chinese ? '此电脑' : 'This PC');
     this.address.setAttribute('aria-label', chinese ? '当前目录' : 'Current folder');
-    this.renderAddress();
+    if (this.editableAddress) this.editableAddress.localize();
+    else this.renderAddress();
   }
 
-  private select(folder: HTMLDetailsElement): void {
-    if (folder === this.#current) return;
-    this.#current = folder;
-    this.renderAddress();
+  private select(folder: HTMLDetailsElement, row = folder.firstElementChild as HTMLElement): void {
+    if (row !== this.#selected) {
+      this.#selected?.removeAttribute('data-selected');
+      row.setAttribute('data-selected', '');
+      this.#selected = row;
+    }
+    if (folder !== this.#current) {
+      this.#current = folder;
+      this.renderAddress();
+    }
+  }
+
+  private selectFromInput(folder: HTMLDetailsElement, row?: HTMLElement): void {
+    this.#location++;
+    this.select(folder, row);
+  }
+
+  async revealFolder(path?: string): Promise<void> {
+    const location = ++this.#location;
+    this.root.open = true;
+    if (!path || !/^[a-z]:[\\/]/i.test(path)) {
+      this.select(this.root);
+      this.#label.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      return;
+    }
+    const [drive, ...segments] = diskPathKey(path).split('\\').filter(Boolean);
+    if (!this.rows.querySelector(':scope > details')) await this.refresh();
+    let children = this.rows;
+    let key = drive!;
+    for (const segment of ['', ...segments]) {
+      if (segment) key += '\\' + segment;
+      let folder: HTMLDetailsElement | undefined;
+      while (location === this.#location) {
+        await this.#folderLoads.get(children);
+        if (location !== this.#location || !this.root.contains(children)) return;
+        folder = Array.from(children.children).find((entry): entry is HTMLDetailsElement =>
+          entry instanceof HTMLDetailsElement && diskPathKey(entry.firstElementChild?.getAttribute('data-disk-entry') ?? '') === key);
+        if (folder) break;
+        const next = children.querySelector<HTMLButtonElement>(':scope > [data-disk-more]');
+        if (!next) return;
+        next.click();
+      }
+      if (location !== this.#location || !folder) return;
+      folder.open = true;
+      children = folder.querySelector<HTMLElement>(':scope > .disk-tree-children')!;
+      if (!children.hasChildNodes()) void this.loadFolder(children.dataset.diskFolder!, children, 0);
+      if (key === diskPathKey(path)) {
+        this.select(folder);
+        folder.firstElementChild?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      }
+    }
   }
 
   private renderAddress(): void {
+    if (this.editableAddress) {
+      this.editableAddress.setPath(this.#current.firstElementChild?.getAttribute('data-disk-entry') ?? '');
+      return;
+    }
     const trail: HTMLDetailsElement[] = [];
     for (let folder: HTMLDetailsElement | null = this.#current; folder; folder = folder.parentElement?.closest('details') ?? null) {
       trail.unshift(folder);
@@ -91,7 +154,7 @@ export class LocalDiskTree {
           ancestor.open = true;
           if (ancestor === folder) break;
         }
-        this.select(folder);
+        this.selectFromInput(folder);
         label.scrollIntoView({ block: 'nearest', inline: 'nearest' });
         if (event.detail === 0) this.address.querySelector<HTMLButtonElement>('[aria-current]')?.focus();
       });
@@ -102,7 +165,12 @@ export class LocalDiskTree {
     this.address.scrollLeft = this.address.scrollWidth;
   }
 
-  async refresh(): Promise<void> {
+  refresh(): Promise<void> {
+    this.#refresh ??= this.refreshDrives().finally(() => { this.#refresh = undefined; });
+    return this.#refresh;
+  }
+
+  private async refreshDrives(): Promise<void> {
     if (!this.root.open) return;
     const generation = ++this.#generation;
     const existing = new Map([...this.rows.querySelectorAll<HTMLDetailsElement>(':scope > details')].map(folder => [
@@ -146,6 +214,7 @@ export class LocalDiskTree {
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'disk-tree-row disk-file';
+      button.draggable = this.draggable;
       button.dataset.diskPath = entry.path;
       button.dataset.diskEntry = entry.path;
       button.title = entry.path;
@@ -156,7 +225,7 @@ export class LocalDiskTree {
       button.append(icon, name);
       button.addEventListener('click', () => {
         const folder = button.closest('details');
-        if (folder) this.select(folder);
+        if (folder) this.selectFromInput(folder, button);
         this.openFile(entry);
       });
       return button;
@@ -164,6 +233,7 @@ export class LocalDiskTree {
     const folder = document.createElement('details');
     const label = document.createElement('summary');
     label.className = 'disk-tree-row';
+    label.draggable = this.draggable && !/^[a-z]:\\$/i.test(entry.path);
     label.dataset.diskEntry = entry.path;
     label.title = entry.path;
     const drive = /^[a-z]:\\$/i.test(entry.path);
@@ -174,7 +244,7 @@ export class LocalDiskTree {
     children.className = 'disk-tree-children';
     children.dataset.diskFolder = entry.path;
     folder.append(label, children);
-    label.addEventListener('click', () => this.select(folder));
+    label.addEventListener('click', () => this.selectFromInput(folder));
     folder.addEventListener('toggle', () => {
       if (folder.open && !children.childNodes.length) void this.loadFolder(entry.path, children, 0);
     });
@@ -197,6 +267,7 @@ export class LocalDiskTree {
   }
 
   private async refreshFolder(folder: HTMLElement): Promise<void> {
+    await this.#folderLoads.get(folder);
     const path = folder.dataset.diskFolder;
     if (!path || !folder.isConnected) return;
     const existing = new Map([...folder.children].map(child => [
@@ -213,7 +284,7 @@ export class LocalDiskTree {
     }
     if (!folder.isConnected) return;
     folder.replaceChildren(...entries.map(entry => existing.get(entry.path) ?? this.row(entry)));
-    if (!this.root.contains(this.#current)) {
+    if (!this.root.contains(this.#current) || (this.#selected && !this.root.contains(this.#selected))) {
       const parent = folder.closest('details');
       if (parent) this.select(parent);
     }
@@ -221,7 +292,15 @@ export class LocalDiskTree {
     if (more) folder.append(this.loadMore(path, folder, entries.length));
   }
 
-  private async loadFolder(path: string, list: HTMLElement, offset: number): Promise<void> {
+  private loadFolder(path: string, list: HTMLElement, offset: number): Promise<void> {
+    const pending = this.#folderLoads.get(list);
+    if (pending) return pending;
+    const load = this.appendFolderPage(path, list, offset).finally(() => this.#folderLoads.delete(list));
+    this.#folderLoads.set(list, load);
+    return load;
+  }
+
+  private async appendFolderPage(path: string, list: HTMLElement, offset: number): Promise<void> {
     const loading = this.message('正在读取…', 'Loading…');
     list.append(loading);
     try {
@@ -238,6 +317,7 @@ export class LocalDiskTree {
     const next = this.host.ownerDocument.createElement('button');
     next.type = 'button';
     next.className = 'disk-tree-row';
+    next.setAttribute('data-disk-more', '');
     next.textContent = parameterLanguage() === 'zh' ? '加载更多' : 'Load more';
     next.addEventListener('click', () => {
       next.remove();
