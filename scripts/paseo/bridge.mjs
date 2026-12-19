@@ -30,7 +30,7 @@ export function windowsContextMenu(source) {
       await access(source);
       // The existing Windows desktop compatibility helper exposes IContextMenu.
       // Invoke it in a separate STA shell, never interpolate a user path into code.
-      const { stdout } = await run(windowsPowerShell(), ["-NoProfile", "-NonInteractive", "-STA", "-Command",
+      const { stdout } = await run(windowsPowerShell(), ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-STA", "-Command",
         "$ErrorActionPreference='Stop'; $types=Add-Type -Path $env:PASEO_IDE_CONTEXT_SOURCE " +
         "-ReferencedAssemblies 'System.Windows.Forms','System.Drawing' -PassThru; " +
         "$entry=$types | Where-Object FullName -eq 'LocalDiskContextMenu' | Select-Object -First 1; " +

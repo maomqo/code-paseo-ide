@@ -21,6 +21,12 @@ export const style1 = String.raw`  *, *::before, *::after { box-sizing: border-b
     border: 1px solid var(--cle-rule-strong);
     border-radius: 10px;
     box-shadow: var(--cle-panel-shadow);
+    -webkit-app-region: no-drag !important;
+    app-region: no-drag !important;
+  }
+  :host(code-paseo-explorer) .frame * {
+    -webkit-app-region: no-drag !important;
+    app-region: no-drag !important;
   }
 
   .activity-bus {

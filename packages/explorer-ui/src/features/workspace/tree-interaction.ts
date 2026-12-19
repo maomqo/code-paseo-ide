@@ -96,12 +96,8 @@ updateScrollbarPosition(): void {
                     : "middle";
         if(this.host.treeShell.dataset.scrollPosition!==position)this.host.treeShell.dataset.scrollPosition = position;
     }
-onTreeDoubleClick(event: MouseEvent): void {
-        const element = (event.target as Element | null)?.closest<HTMLElement>(".tree-row");
-        const index = Number(element?.dataset.index);
-        const row = this.rows[index];
-        if (row?.kind === "node" && row.node?.kind === "directory")
-            this.toggleDirectory(row);
+onTreeDoubleClick(_event: MouseEvent): void {
+        // Directory rows expand/collapse on single click in onTreeClick.
     }
 selectableRow(index: number): FlatTreeRow | undefined {
         const row = this.rows[index];
@@ -554,6 +550,8 @@ runTypeahead(character: string): void {
 
     if(row.kind!=="node") {
       this.activateRow(row);
+    } else if(row.node?.kind==="directory") {
+      this.toggleDirectory(row);
     } else if(row.node?.kind==="file") {
       this.host.openPreviewTab(row);
     }

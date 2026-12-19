@@ -54,7 +54,7 @@ export function parsePaseoProcess(row) {
 }
 
 async function shellJson(source, env = process.env) {
-  const { stdout } = await run(windowsPowerShell(), ["-NoProfile", "-NonInteractive", "-Command",
+  const { stdout } = await run(windowsPowerShell(), ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command",
     "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $ErrorActionPreference='Stop'; " + source],
   { env, timeout: 8000, maxBuffer: 512 * 1024, windowsHide: true });
   return stdout.trim() ? JSON.parse(stdout) : null;

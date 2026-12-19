@@ -95,6 +95,7 @@ internal static class PaseoIdeEntry
                 WorkingDirectory = Environment.CurrentDirectory,
                 UseShellExecute = false,
                 CreateNoWindow = true,
+                WindowStyle = ProcessWindowStyle.Hidden,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 StandardOutputEncoding = Encoding.UTF8,

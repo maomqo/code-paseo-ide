@@ -70,6 +70,10 @@ const css = `
 [data-code-paseo-shell="dark"] { --code-paseo-sidebar-fallback: #141716; }
 [data-code-paseo-row] > code-paseo-explorer { order: -2; }
 [data-code-paseo-row] > code-paseo-main-preview { order: -1; }
+code-paseo-explorer, code-paseo-main-preview {
+  -webkit-app-region: no-drag !important;
+  app-region: no-drag !important;
+}
 code-paseo-main-preview[hidden], code-paseo-explorer[data-paseo-suppressed="true"] { display: none !important; }
 code-paseo-explorer[data-placement="inline"] {
   flex: 0 0 auto;

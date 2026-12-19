@@ -229,7 +229,7 @@ function windowsDiskPath(value) {
 
 async function windowsRoots() {
   if (process.platform !== "win32") return [];
-  const { stdout } = await run(windowsPowerShell(), ["-NoProfile", "-NonInteractive", "-Command",
+  const { stdout } = await run(windowsPowerShell(), ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command",
     "[IO.DriveInfo]::GetDrives() | Where-Object DriveType -ne Network | ForEach-Object Name"],
   { timeout: 7000, windowsHide: true });
   return [...new Set(stdout.split(/\r?\n/).filter(path => /^[a-z]:\\$/i.test(path)))].sort();
@@ -606,7 +606,7 @@ export async function copyWithoutLinks(from, to, checkDestination) {
 
 async function recycleEntry(path) {
   requireThat(process.platform === "win32", "The Recycle Bin is unavailable.", "UNSUPPORTED");
-  await run(windowsPowerShell(), ["-NoProfile", "-NonInteractive", "-Command",
+  await run(windowsPowerShell(), ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command",
     "$ErrorActionPreference='Stop'; Add-Type -AssemblyName Microsoft.VisualBasic; " +
     "$p=$env:PASEO_IDE_RECYCLE_PATH; $u=[Microsoft.VisualBasic.FileIO.UIOption]::OnlyErrorDialogs; " +
     "$b=[Microsoft.VisualBasic.FileIO.RecycleOption]::SendToRecycleBin; " +

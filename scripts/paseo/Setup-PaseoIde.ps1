@@ -156,3 +156,6 @@ if ($backup) {
 
 if (!$NoShortcut) { Install-PaseoShortcuts }
 Write-Host "Paseo IDE $($package.version) 已安装到 $root。"
+if (!$NoShortcut) {
+    Write-Host "提示：若你使用任务栏固定图标或 MyDockFinder / RocketDock 等第三方程序坞启动 Paseo，请移除旧图标并重新拖入桌面/开始菜单的 Paseo 快捷方式，避免缓存的旧路径绕过插件或启动闪黑框。"
+}
